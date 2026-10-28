@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="LifeLink.API/LifeLink.API.csproj" />
+  <Project Path="LifeLink.BLL/LifeLink.BLL.csproj" />
+  <Project Path="LifeLink.Core/LifeLink.Core.csproj" />
+  <Project Path="LifeLink.DAL/LifeLink.DAL.csproj" />
+</Solution>

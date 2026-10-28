@@ -1,0 +1,226 @@
+using System.Globalization;
+using LifeLink.Core.Common;
+using LifeLink.Core.DTOs;
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
+
+namespace LifeLink.BLL.Services;
+
+/// <summary>
+/// Service implementing Admin dashboard aggregates, donation metrics reporting,
+/// top donor recognition, and user status administration.
+/// </summary>
+public class AdminService(IUnitOfWork unitOfWork) : IAdminService
+{
+    private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
+    private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
+    private IGenericRepository<BloodStock> StockRepo => unitOfWork.Repository<BloodStock>();
+    private IGenericRepository<BloodInventory> InventoryRepo => unitOfWork.Repository<BloodInventory>();
+    private IGenericRepository<BloodDonation> DonationRepo => unitOfWork.Repository<BloodDonation>();
+    private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
+
+    public async Task<AdminDashboardSummaryDto> GetDashboardSummaryAsync(CancellationToken ct = default)
+    {
+        var users = await UserRepo.GetAllAsync(ct);
+        var hospitals = await HospitalRepo.GetAllAsync(ct);
+        var requests = await RequestRepo.GetAllAsync(ct);
+        var donations = await DonationRepo.GetAllAsync(ct);
+        var bloodStocks = await StockRepo.GetAllAsync(ct);
+        var inventories = await InventoryRepo.GetAllAsync(ct);
+
+        var totalDonors = users.Count(u => string.IsNullOrWhiteSpace(u.Role) || u.Role.Equals(AppRoles.Donor, StringComparison.OrdinalIgnoreCase));
+        var totalHospitals = hospitals.Count;
+        var activeRequests = requests.Count(r => !r.IsFulfilled && !r.IsCancelled && !string.Equals(r.Status, "Expired", StringComparison.OrdinalIgnoreCase));
+        var completedDonations = donations.Count(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase));
+
+        // Use BloodStocks if populated, otherwise fallback to BloodInventories
+        var totalStock = bloodStocks.Count > 0
+            ? bloodStocks.Sum(s => s.QuantityUnits)
+            : inventories.Sum(i => i.UnitsAvailable);
+
+        return new AdminDashboardSummaryDto(
+            TotalDonors: totalDonors,
+            TotalHospitals: totalHospitals,
+            ActiveRequests: activeRequests,
+            CompletedDonations: completedDonations,
+            TotalBloodStock: totalStock
+        );
+    }
+
+    public async Task<DonationMetricsReportDto> GetDonationMetricsReportAsync(int months = 6, CancellationToken ct = default)
+    {
+        if (months < 1) months = 6;
+        if (months > 24) months = 24;
+
+        var donations = await DonationRepo.GetAllAsync(ct);
+        var total = donations.Count;
+        var completed = donations.Count(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase));
+        var cancelled = donations.Count(d => string.Equals(d.Status, "Cancelled", StringComparison.OrdinalIgnoreCase));
+        var rate = total > 0 ? Math.Round((double)completed / total * 100.0, 1) : 0.0;
+
+        var now = DateTime.UtcNow;
+        var monthlyList = new List<MonthlyDonationMetricDto>();
+
+        for (int i = months - 1; i >= 0; i--)
+        {
+            var target = now.AddMonths(-i);
+            var year = target.Year;
+            var month = target.Month;
+            var label = target.ToString("MMM yyyy", CultureInfo.InvariantCulture);
+
+            var monthItems = donations.Where(d => d.DonationDate.Year == year && d.DonationDate.Month == month).ToList();
+            var monthCompleted = monthItems.Count(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase));
+            var monthCancelled = monthItems.Count(d => string.Equals(d.Status, "Cancelled", StringComparison.OrdinalIgnoreCase));
+            var monthUnits = monthItems.Where(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase)).Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1);
+
+            monthlyList.Add(new MonthlyDonationMetricDto(
+                Year: year,
+                Month: month,
+                MonthLabel: label,
+                CompletedCount: monthCompleted,
+                CancelledCount: monthCancelled,
+                UnitsCollected: monthUnits
+            ));
+        }
+
+        return new DonationMetricsReportDto(
+            TotalDonationsRecorded: total,
+            TotalCompleted: completed,
+            TotalCancelled: cancelled,
+            CompletionRatePercentage: rate,
+            MonthlyBreakdown: monthlyList
+        );
+    }
+
+    public async Task<IReadOnlyList<TopDonorReportDto>> GetTopDonorsReportAsync(int count = 10, CancellationToken ct = default)
+    {
+        if (count < 1) count = 10;
+        if (count > 50) count = 50;
+
+        var donations = await DonationRepo.GetAllAsync(ct);
+        var users = (await UserRepo.GetAllAsync(ct)).ToDictionary(u => u.Id);
+
+        var topDonors = donations
+            .Where(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(d => d.UserId)
+            .Select(g =>
+            {
+                users.TryGetValue(g.Key, out var user);
+                return new TopDonorReportDto(
+                    DonorId: g.Key,
+                    FullName: user?.FullName ?? $"Donor #{g.Key}",
+                    Email: user?.Email ?? string.Empty,
+                    PhoneNumber: user?.PhoneNumber ?? string.Empty,
+                    BloodType: user?.BloodType ?? g.FirstOrDefault()?.BloodType ?? "Unknown",
+                    CompletedDonationsCount: g.Count(),
+                    TotalUnitsDonated: g.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1),
+                    LastDonationDate: g.Max(d => d.DonationDate)
+                );
+            })
+            .OrderByDescending(d => d.CompletedDonationsCount)
+            .ThenByDescending(d => d.TotalUnitsDonated)
+            .Take(count)
+            .ToList();
+
+        return topDonors;
+    }
+
+    public async Task<PaginatedUserResponseDto> GetPaginatedUsersAsync(UserFilterDto filter, CancellationToken ct = default)
+    {
+        var users = await UserRepo.GetAllAsync(ct);
+        var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
+        var donations = await DonationRepo.GetAllAsync(ct);
+        var lastDonationByDonor = donations
+            .Where(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(d => d.UserId)
+            .ToDictionary(g => g.Key, g => g.Max(d => d.DonationDate));
+
+        var query = users.AsEnumerable();
+
+        if (!string.IsNullOrWhiteSpace(filter.Role))
+        {
+            query = query.Where(u => string.Equals(u.Role, filter.Role.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (filter.IsActive.HasValue)
+        {
+            query = query.Where(u => u.IsActive == filter.IsActive.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
+        {
+            var term = filter.SearchTerm.Trim().ToLowerInvariant();
+            query = query.Where(u =>
+                u.FullName.ToLowerInvariant().Contains(term) ||
+                u.Email.ToLowerInvariant().Contains(term) ||
+                u.PhoneNumber.Contains(term) ||
+                u.BloodType.ToLowerInvariant().Contains(term));
+        }
+
+        var totalCount = query.Count();
+        var page = filter.Page < 1 ? 1 : filter.Page;
+        var pageSize = filter.PageSize < 1 ? 10 : (filter.PageSize > 100 ? 100 : filter.PageSize);
+        var totalPages = (int)Math.Ceiling((double)totalCount / pageSize);
+
+        var pagedItems = query
+            .OrderByDescending(u => u.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(u => new AdminUserListItemDto(
+                Id: u.Id,
+                FullName: u.FullName,
+                Email: u.Email,
+                PhoneNumber: u.PhoneNumber,
+                BloodType: u.BloodType,
+                Role: u.Role,
+                IsActive: u.IsActive,
+                HospitalId: u.HospitalId,
+                HospitalName: u.HospitalId.HasValue ? hospitals.GetValueOrDefault(u.HospitalId.Value) : null,
+                MedicalHistory: u.MedicalHistory,
+                CreatedAt: u.CreatedAt,
+                LastDonationDate: lastDonationByDonor.GetValueOrDefault(u.Id),
+                Gender: u.Gender,
+                NationalId: u.NationalId
+            ))
+            .ToList();
+
+        return new PaginatedUserResponseDto(
+            Items: pagedItems,
+            TotalCount: totalCount,
+            Page: page,
+            PageSize: pageSize,
+            TotalPages: totalPages
+        );
+    }
+
+    public async Task<AdminUserListItemDto> ToggleUserStatusAsync(int userId, bool? isActive = null, string? reason = null, CancellationToken ct = default)
+    {
+        var user = await UserRepo.GetByIdAsync(userId, ct)
+            ?? throw new KeyNotFoundException($"User with ID {userId} was not found.");
+
+        user.IsActive = isActive ?? !user.IsActive;
+        UserRepo.Update(user);
+        await unitOfWork.CompleteAsync(ct);
+
+        var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
+        var donations = await DonationRepo.FindAsync(d => d.UserId == userId && d.Status == "Completed", ct);
+        var lastDonation = donations.Count > 0 ? donations.Max(d => d.DonationDate) : (DateTime?)null;
+
+        return new AdminUserListItemDto(
+            Id: user.Id,
+            FullName: user.FullName,
+            Email: user.Email,
+            PhoneNumber: user.PhoneNumber,
+            BloodType: user.BloodType,
+            Role: user.Role,
+            IsActive: user.IsActive,
+            HospitalId: user.HospitalId,
+            HospitalName: user.HospitalId.HasValue ? hospitals.GetValueOrDefault(user.HospitalId.Value) : null,
+            MedicalHistory: user.MedicalHistory,
+            CreatedAt: user.CreatedAt,
+            LastDonationDate: lastDonation,
+            Gender: user.Gender,
+            NationalId: user.NationalId
+        );
+    }
+}

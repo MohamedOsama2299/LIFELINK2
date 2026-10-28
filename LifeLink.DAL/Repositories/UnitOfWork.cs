@@ -1,0 +1,82 @@
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
+using LifeLink.DAL.Data;
+
+namespace LifeLink.DAL.Repositories;
+
+/// <summary>
+/// Unit of Work implementation.
+/// Uses a Hashtable and reflection to dynamically instantiate and cache generic repository instances.
+/// </summary>
+public class UnitOfWork : IUnitOfWork
+{
+    private readonly ApplicationDbContext _context;
+    private readonly Dictionary<string, object> _repositories = new();
+    private bool _disposed;
+
+    public UnitOfWork(ApplicationDbContext context)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    /// <summary>
+    /// Retrieves or creates a cached generic repository instance for the specified entity type.
+    /// </summary>
+    public IGenericRepository<T> Repository<T>() where T : BaseEntity
+    {
+        var type = typeof(T).Name;
+
+        if (!_repositories.ContainsKey(type))
+        {
+            var repositoryType = typeof(GenericRepository<>);
+            var repositoryInstance = Activator.CreateInstance(repositoryType.MakeGenericType(typeof(T)), _context)
+                ?? throw new InvalidOperationException($"Could not create repository for {type}");
+
+            _repositories.Add(type, repositoryInstance);
+        }
+
+        return (IGenericRepository<T>)_repositories[type]!;
+    }
+
+    /// <summary>
+    /// Commits all changes made in this context to the underlying database.
+    /// </summary>
+    public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        return _context.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Alias for SaveChangesAsync to represent the completion of the unit of work.
+    /// </summary>
+    public Task<int> CompleteAsync(CancellationToken cancellationToken = default)
+    {
+        return SaveChangesAsync(cancellationToken);
+    }
+
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _context.DisposeAsync();
+        Dispose(false);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!_disposed)
+        {
+            if (disposing)
+            {
+                _context.Dispose();
+                _repositories.Clear();
+            }
+            _disposed = true;
+        }
+    }
+}

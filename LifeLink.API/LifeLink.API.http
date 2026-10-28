@@ -1,0 +1,285 @@
+@LifeLink.API_HostAddress = http://localhost:5156
+
+### 1. Register a new user
+POST {{LifeLink.API_HostAddress}}/api/Auth/register
+Content-Type: application/json
+
+{
+  "fullName": "Ahmed Mohamed",
+  "email": "ahmed.mohamed@lifelink.com",
+  "password": "SecurePassword123!",
+  "bloodType": "O+",
+  "phoneNumber": "+201012345678",
+  "gender": 1,
+  "nationalId": "29901011234567",
+  "dateOfBirth": "1995-05-15T00:00:00Z",
+  "latitude": 30.0444,
+  "longitude": 31.2357,
+  "role": "Donor"
+}
+
+### 2. Login to obtain JWT Token
+# @name login
+POST {{LifeLink.API_HostAddress}}/api/Auth/login
+Content-Type: application/json
+
+{
+  "email": "ahmed.mohamed@lifelink.com",
+  "password": "SecurePassword123!"
+}
+
+### Store token from login response
+@authToken = {{login.response.body.token}}
+
+### 3. Create a Donation Request (Protected - Requires Bearer Token)
+POST {{LifeLink.API_HostAddress}}/api/DonationRequests
+Content-Type: application/json
+Authorization: Bearer {{authToken}}
+
+{
+  "patientName": "Sara Ali",
+  "bloodTypeRequired": "O+",
+  "urgencyLevel": "Critical",
+  "latitude": 30.0500,
+  "longitude": 31.2400,
+  "hospitalId": null
+}
+
+### 4. Get Active Donation Requests (Protected)
+GET {{LifeLink.API_HostAddress}}/api/DonationRequests
+Authorization: Bearer {{authToken}}
+
+### 5. Create a Donation (Protected - Automatically binds donor from token)
+POST {{LifeLink.API_HostAddress}}/api/Donations
+Content-Type: application/json
+Authorization: Bearer {{authToken}}
+
+{
+  "donationRequestId": 1,
+  "unitsDonated": 1,
+  "notes": "First-time whole blood donation"
+}
+
+### 6. Get My Donations (Protected)
+GET {{LifeLink.API_HostAddress}}/api/Donations/my-donations
+Authorization: Bearer {{authToken}}
+
+### 7. Register an Admin User
+POST {{LifeLink.API_HostAddress}}/api/Auth/register
+Content-Type: application/json
+
+{
+  "fullName": "System Administrator",
+  "email": "admin@lifelink.com",
+  "password": "AdminSecurePassword123!",
+  "bloodType": "O+",
+  "phoneNumber": "+201099998888",
+  "gender": "Male",
+  "nationalId": "29001011234999",
+  "dateOfBirth": "1990-01-01T00:00:00Z",
+  "role": "Admin"
+}
+
+### 8. Login as Admin
+# @name adminLogin
+POST {{LifeLink.API_HostAddress}}/api/Auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@lifelink.com",
+  "password": "AdminSecurePassword123!"
+}
+
+### Store Admin Token
+@adminToken = {{adminLogin.response.body.token}}
+
+### 9. Blood Stock - Get All Stocks
+GET {{LifeLink.API_HostAddress}}/api/BloodInventory
+Authorization: Bearer {{adminToken}}
+
+### 10. Blood Stock - Get Hospital Summary
+GET {{LifeLink.API_HostAddress}}/api/BloodInventory/hospital/1/summary
+Authorization: Bearer {{adminToken}}
+
+### 11. Blood Stock - Add Units (Intake)
+POST {{LifeLink.API_HostAddress}}/api/BloodInventory/add
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "hospitalId": 1,
+  "bloodType": "O+",
+  "units": 10,
+  "reason": "Intake from Mobile Blood Drive"
+}
+
+### 12. Blood Stock - Deduct Units (Transfusion)
+POST {{LifeLink.API_HostAddress}}/api/BloodInventory/deduct
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "hospitalId": 1,
+  "bloodType": "O+",
+  "units": 2,
+  "reason": "Emergency surgery transfusion"
+}
+
+### 13. Blood Stock - Low Stock Alerts
+GET {{LifeLink.API_HostAddress}}/api/BloodInventory/alerts?threshold=5
+Authorization: Bearer {{adminToken}}
+
+### 14. Admin Dashboard - High-Level KPI Summary
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/summary
+Authorization: Bearer {{adminToken}}
+
+### 15. Admin Dashboard - Blood Group Distribution
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/blood-distribution
+Authorization: Bearer {{adminToken}}
+
+### 16. Admin Dashboard - Donation Analytics & Trends
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/analytics?months=6
+Authorization: Bearer {{adminToken}}
+
+### 17. Admin Dashboard - Hospital Performance Reports
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/hospitals
+Authorization: Bearer {{adminToken}}
+
+### 18. Admin Dashboard - Top Donors Leaderboard
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/top-donors?count=10
+Authorization: Bearer {{adminToken}}
+
+### 19. Admin Dashboard - Custom Date-Range Report
+GET {{LifeLink.API_HostAddress}}/api/admin/dashboard/reports?fromDate=2026-01-01T00:00:00Z
+Authorization: Bearer {{adminToken}}
+
+### 20. BloodStock - Get Stock By Hospital
+GET {{LifeLink.API_HostAddress}}/api/BloodStock/hospital/1
+Authorization: Bearer {{adminToken}}
+
+### 21. BloodStock - Overall Summary Grouped by Blood Type
+GET {{LifeLink.API_HostAddress}}/api/BloodStock/summary
+Authorization: Bearer {{adminToken}}
+
+### 22. BloodStock - Update / Add Units
+POST {{LifeLink.API_HostAddress}}/api/BloodStock/update
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "hospitalId": 1,
+  "bloodType": "O+",
+  "quantityUnits": 15,
+  "operation": "Set",
+  "notes": "Verified inventory physical audit count"
+}
+
+### 23. BloodStock - Low Stock Alerts (< 5 units)
+GET {{LifeLink.API_HostAddress}}/api/BloodStock/low-stock-alerts?threshold=5
+Authorization: Bearer {{adminToken}}
+
+### 24. Admin - Executive Dashboard Summary
+GET {{LifeLink.API_HostAddress}}/api/Admin/dashboard/summary
+Authorization: Bearer {{adminToken}}
+
+### 25. Admin - Donation Metrics Report (Monthly Completed vs Cancelled)
+GET {{LifeLink.API_HostAddress}}/api/Admin/reports/donations?months=6
+Authorization: Bearer {{adminToken}}
+
+### 26. Admin - Top 10 Donors Report
+GET {{LifeLink.API_HostAddress}}/api/Admin/reports/top-donors?count=10
+Authorization: Bearer {{adminToken}}
+
+### 27. Admin - Paginated Users List with Role/Status Filters
+GET {{LifeLink.API_HostAddress}}/api/Admin/users?page=1&pageSize=10&role=Donor&isActive=true
+Authorization: Bearer {{adminToken}}
+
+### 28. Admin - Toggle User Status (Deactivate / Activate)
+PATCH {{LifeLink.API_HostAddress}}/api/Admin/users/1/toggle-status
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "isActive": false,
+  "reason": "Administrative suspension pending review"
+}
+
+### 29. Check Donor 90-Day Eligibility & Medical Conditions
+GET {{LifeLink.API_HostAddress}}/api/Users/1/eligibility
+Authorization: Bearer {{adminToken}}
+
+### 30. Hospital - Verify Donation Blood Unit Receipt
+POST {{LifeLink.API_HostAddress}}/api/Hospitals/donations/1/verify-receipt
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "notes": "Blood bag inspected and received into cold storage"
+}
+
+### 31. Hospital - Directly Assign Donation Request to Hospital
+POST {{LifeLink.API_HostAddress}}/api/Hospitals/requests/1/assign
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "hospitalId": 1,
+  "notes": "Assigned to Central Hospital Blood Bank Emergency Room"
+}
+
+### 32. Auth - Forgot Password (Request 6-digit OTP via Email)
+POST {{LifeLink.API_HostAddress}}/api/Auth/forgot-password
+Content-Type: application/json
+
+{
+  "email": "ahmed.mohamed@lifelink.com"
+}
+
+### 33. Auth - Verify Reset Code
+POST {{LifeLink.API_HostAddress}}/api/Auth/verify-reset-code
+Content-Type: application/json
+
+{
+  "email": "ahmed.mohamed@lifelink.com",
+  "code": "123456"
+}
+
+### 34. Auth - Reset Password with Code
+POST {{LifeLink.API_HostAddress}}/api/Auth/reset-password
+Content-Type: application/json
+
+{
+  "email": "ahmed.mohamed@lifelink.com",
+  "code": "123456",
+  "newPassword": "NewSecurePassword123!"
+}
+
+### 35. Auth - Login with New Password
+POST {{LifeLink.API_HostAddress}}/api/Auth/login
+Content-Type: application/json
+
+{
+  "email": "ahmed.mohamed@lifelink.com",
+  "password": "NewSecurePassword123!"
+}
+
+### 36. Auth - Refresh Token (Exchange Expired Access Token & Refresh Token)
+POST {{LifeLink.API_HostAddress}}/api/Auth/refresh-token
+Content-Type: application/json
+
+{
+  "token": "{{authToken}}",
+  "refreshToken": "your_refresh_token_here"
+}
+
+### 37. Auth - Revoke Refresh Token (Explicit Logout)
+POST {{LifeLink.API_HostAddress}}/api/Auth/revoke-token
+Content-Type: application/json
+
+{
+  "refreshToken": "your_refresh_token_here"
+}
+
+
+
+

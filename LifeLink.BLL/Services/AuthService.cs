@@ -1,0 +1,442 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using LifeLink.Core.Common;
+using LifeLink.Core.DTOs;
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+
+namespace LifeLink.BLL.Services;
+
+/// <summary>
+/// Service providing user registration, password verification with IPasswordHasher,
+/// JWT token generation, Refresh Token Rotation (RTR), and email-based password reset flows.
+/// </summary>
+public class AuthService(
+    IUnitOfWork unitOfWork,
+    IOptions<AuthSettings> authSettingsOptions,
+    IPasswordHasher<User> passwordHasher,
+    IEmailService emailService) : IAuthService
+{
+    private readonly AuthSettings _authSettings = authSettingsOptions.Value;
+    private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
+    private IGenericRepository<RefreshToken> RefreshTokenRepo => unitOfWork.Repository<RefreshToken>();
+
+    public async Task<AuthResponseDto> RegisterAsync(RegisterDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        // Check if a user with the same email already exists
+        var existingUsers = await UserRepo.FindAsync(u => u.Email == dto.Email, ct);
+        if (existingUsers.Any())
+        {
+            throw new InvalidOperationException($"A user with email '{dto.Email}' already exists.");
+        }
+
+        // Check if a user with the same National ID already exists
+        var normalizedNationalId = dto.NationalId?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(normalizedNationalId))
+        {
+            var existingNationalId = await UserRepo.FindAsync(u => u.NationalId == normalizedNationalId, ct);
+            if (existingNationalId.Any())
+            {
+                throw new InvalidOperationException($"A user with National ID '{normalizedNationalId}' is already registered.");
+            }
+        }
+
+        // Validate role (defaults to Donor; supports Hospital, HospitalAdmin, Admin)
+        var role = !string.IsNullOrWhiteSpace(dto.Role) && AppRoles.IsValid(dto.Role)
+            ? dto.Role.Trim()
+            : AppRoles.Donor;
+
+        if (AppRoles.IsHospitalRole(role))
+        {
+            if (!dto.HospitalId.HasValue || dto.HospitalId.Value <= 0)
+            {
+                throw new InvalidOperationException($"HospitalId is required for '{role}' registration.");
+            }
+
+            var hospitalExists = await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId.Value, ct);
+            if (!hospitalExists)
+            {
+                throw new InvalidOperationException($"Hospital with ID '{dto.HospitalId.Value}' does not exist.");
+            }
+        }
+
+        var user = new User
+        {
+            FullName = dto.FullName.Trim(),
+            Email = dto.Email.Trim().ToLowerInvariant(),
+            PhoneNumber = dto.PhoneNumber.Trim(),
+            BloodType = dto.BloodType.Trim().ToUpperInvariant(),
+            Gender = dto.Gender,
+            NationalId = normalizedNationalId,
+            DateOfBirth = dto.DateOfBirth,
+            Latitude = dto.Latitude,
+            Longitude = dto.Longitude,
+            Role = role,
+            HospitalId = AppRoles.IsHospitalRole(role) ? dto.HospitalId : null
+        };
+
+        // Securely hash password using ASP.NET Core PasswordHasher
+        user.PasswordHash = passwordHasher.HashPassword(user, dto.Password);
+
+        await UserRepo.AddAsync(user, ct);
+        await unitOfWork.CompleteAsync(ct);
+
+        return await BuildAuthResponseAsync(user, null, ct);
+    }
+
+    public async Task<AuthResponseDto> LoginAsync(LoginDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var existingUsers = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
+        var user = existingUsers.FirstOrDefault();
+
+        if (user is null)
+        {
+            throw new UnauthorizedAccessException("Invalid email or password.");
+        }
+
+        var result = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, dto.Password);
+        if (result == PasswordVerificationResult.Failed)
+        {
+            throw new UnauthorizedAccessException("Invalid email or password.");
+        }
+
+        // Rehash password if algorithm upgraded
+        if (result == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            user.PasswordHash = passwordHasher.HashPassword(user, dto.Password);
+            UserRepo.Update(user);
+            await unitOfWork.CompleteAsync(ct);
+        }
+
+        return await BuildAuthResponseAsync(user, null, ct);
+    }
+
+    public async Task ForgotPasswordAsync(ForgotPasswordDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var users = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
+        var user = users.FirstOrDefault();
+
+        // Prevent User Enumeration: الخروج بسلام ودون إفصاح إذا كان البريد غير مسجل
+        if (user is null)
+        {
+            return;
+        }
+
+        // Generate a cryptographically secure 6-digit verification code
+        var resetCode = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+
+        user.PasswordResetToken = resetCode;
+        user.PasswordResetTokenExpiresAt = DateTime.UtcNow.AddMinutes(15);
+        user.UpdatedAt = DateTime.UtcNow;
+
+        UserRepo.Update(user);
+        await unitOfWork.CompleteAsync(ct);
+
+        await emailService.SendPasswordResetCodeAsync(user.Email, resetCode, user.FullName, ct);
+    }
+
+    public async Task<bool> VerifyResetCodeAsync(VerifyResetCodeDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var users = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
+        var user = users.FirstOrDefault();
+
+        if (user is null)
+        {
+            throw new InvalidOperationException($"No user account found with email '{dto.Email}'.");
+        }
+
+        var normalizedCode = dto.ResetToken;
+        if (string.IsNullOrWhiteSpace(user.PasswordResetToken) || user.PasswordResetToken != normalizedCode)
+        {
+            throw new InvalidOperationException("Invalid password reset code.");
+        }
+
+        if (!user.PasswordResetTokenExpiresAt.HasValue || DateTime.UtcNow > user.PasswordResetTokenExpiresAt.Value)
+        {
+            throw new InvalidOperationException("Password reset code has expired. Please request a new one.");
+        }
+
+        return true;
+    }
+
+    public async Task ResetPasswordAsync(ResetPasswordDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var users = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
+        var user = users.FirstOrDefault();
+
+        if (user is null)
+        {
+            throw new InvalidOperationException($"No user account found with email '{dto.Email}'.");
+        }
+
+        var normalizedCode = dto.ResetToken;
+        if (string.IsNullOrWhiteSpace(user.PasswordResetToken) || user.PasswordResetToken != normalizedCode)
+        {
+            throw new InvalidOperationException("Invalid password reset code.");
+        }
+
+        if (!user.PasswordResetTokenExpiresAt.HasValue || DateTime.UtcNow > user.PasswordResetTokenExpiresAt.Value)
+        {
+            throw new InvalidOperationException("Password reset code has expired. Please request a new one.");
+        }
+
+        user.PasswordHash = passwordHasher.HashPassword(user, dto.NewPassword);
+        user.PasswordResetToken = null;
+        user.PasswordResetTokenExpiresAt = null;
+        user.UpdatedAt = DateTime.UtcNow;
+
+        UserRepo.Update(user);
+        await unitOfWork.CompleteAsync(ct);
+    }
+
+    public async Task<AuthResponseDto> RefreshTokenAsync(RefreshTokenRequestDto dto, string? ipAddress = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dto.Token);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dto.RefreshToken);
+
+        var principal = GetPrincipalFromExpiredToken(dto.Token);
+        if (principal is null)
+        {
+            throw new SecurityTokenException("Invalid access token.");
+        }
+
+        var userIdClaim = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                       ?? principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
+
+        if (!int.TryParse(userIdClaim, out var userId))
+        {
+            throw new SecurityTokenException("Invalid token claims.");
+        }
+
+        var matchingTokens = await RefreshTokenRepo.FindAsync(rt => rt.Token == dto.RefreshToken, ct);
+        var refreshToken = matchingTokens.FirstOrDefault();
+
+        if (refreshToken is null)
+        {
+            throw new SecurityTokenException("Invalid refresh token.");
+        }
+
+        if (refreshToken.UserId != userId)
+        {
+            throw new SecurityTokenException("Refresh token does not belong to user.");
+        }
+
+        // If the token is already revoked, potential token reuse/theft!
+        if (refreshToken.IsRevoked)
+        {
+            // Breach detection: Revoke all active tokens for this user
+            var activeUserTokens = await RefreshTokenRepo.FindAsync(rt => rt.UserId == userId && rt.RevokedAt == null, ct);
+            foreach (var token in activeUserTokens)
+            {
+                token.RevokedAt = DateTime.UtcNow;
+                token.RevokedByIp = ipAddress;
+                token.ReasonRevoked = "Revoked due to attempted reuse of ancestor token";
+                token.UpdatedAt = DateTime.UtcNow;
+                RefreshTokenRepo.Update(token);
+            }
+            await unitOfWork.CompleteAsync(ct);
+
+            throw new SecurityTokenException("Revoked refresh token detected. All active sessions have been invalidated for security.");
+        }
+
+        if (refreshToken.IsExpired)
+        {
+            throw new SecurityTokenException("Refresh token has expired. Please log in again.");
+        }
+
+        var user = await UserRepo.GetByIdAsync(userId, ct);
+        if (user is null || !user.IsActive)
+        {
+            throw new SecurityTokenException("User is inactive or no longer exists.");
+        }
+
+        // Generate new Access Token + JTI
+        var (newAccessToken, newExpires, newJti) = GenerateJwtTokenDetails(user);
+
+        // Refresh Token Rotation (RTR): issue new refresh token
+        var newRefreshToken = new RefreshToken
+        {
+            UserId = user.Id,
+            JwtId = newJti,
+            Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(64)),
+            ExpiresAt = DateTime.UtcNow.AddDays(_authSettings.RefreshTokenExpirationDays > 0 ? _authSettings.RefreshTokenExpirationDays : 7),
+            CreatedByIp = ipAddress,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        // Revoke the old token and link to the replacement
+        refreshToken.RevokedAt = DateTime.UtcNow;
+        refreshToken.RevokedByIp = ipAddress;
+        refreshToken.ReplacedByToken = newRefreshToken.Token;
+        refreshToken.ReasonRevoked = "Replaced by new token (RTR)";
+        refreshToken.UpdatedAt = DateTime.UtcNow;
+
+        RefreshTokenRepo.Update(refreshToken);
+        await RefreshTokenRepo.AddAsync(newRefreshToken, ct);
+        await unitOfWork.CompleteAsync(ct);
+
+        return new AuthResponseDto(
+            Token: newAccessToken,
+            Email: user.Email,
+            Expiration: newExpires,
+            Role: user.Role,
+            UserId: user.Id,
+            FullName: user.FullName,
+            HospitalId: user.HospitalId,
+            RefreshToken: newRefreshToken.Token,
+            RefreshTokenExpiration: newRefreshToken.ExpiresAt
+        );
+    }
+
+    public async Task RevokeTokenAsync(RevokeTokenRequestDto dto, string? ipAddress = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dto.RefreshToken);
+
+        var matchingTokens = await RefreshTokenRepo.FindAsync(rt => rt.Token == dto.RefreshToken, ct);
+        var token = matchingTokens.FirstOrDefault();
+
+        if (token is null)
+        {
+            throw new InvalidOperationException("Refresh token not found.");
+        }
+
+        if (!token.IsActive)
+        {
+            throw new InvalidOperationException("Refresh token is already inactive or revoked.");
+        }
+
+        token.RevokedAt = DateTime.UtcNow;
+        token.RevokedByIp = ipAddress;
+        token.ReasonRevoked = "Explicitly revoked by user";
+        token.UpdatedAt = DateTime.UtcNow;
+
+        RefreshTokenRepo.Update(token);
+        await unitOfWork.CompleteAsync(ct);
+    }
+
+    private (string Token, DateTime Expiration, string Jti) GenerateJwtTokenDetails(User user)
+    {
+        var role = !string.IsNullOrWhiteSpace(user.Role) ? user.Role : AppRoles.Donor;
+        var jti = Guid.NewGuid().ToString();
+
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Email, user.Email),
+            new(ClaimTypes.Email, user.Email),
+            new(ClaimTypes.Name, user.FullName),
+            new(ClaimTypes.Role, role),
+            new("role", role),
+            new("blood_type", user.BloodType),
+            new("national_id", user.NationalId),
+            new("gender", user.Gender.ToString()),
+            new(JwtRegisteredClaimNames.Jti, jti)
+        };
+
+        if (user.HospitalId.HasValue)
+        {
+            claims.Add(new Claim("hospital_id", user.HospitalId.Value.ToString()));
+        }
+
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_authSettings.SecretKey));
+        var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+
+        var expires = _authSettings.AccessTokenExpirationMinutes > 0
+            ? DateTime.UtcNow.AddMinutes(_authSettings.AccessTokenExpirationMinutes)
+            : DateTime.UtcNow.AddDays(_authSettings.ExpiryInDays);
+
+        var token = new JwtSecurityToken(
+            issuer: _authSettings.Issuer,
+            audience: _authSettings.Audience,
+            claims: claims,
+            expires: expires,
+            signingCredentials: creds
+        );
+
+        var tokenString = new JwtSecurityTokenHandler().WriteToken(token);
+        return (tokenString, expires, jti);
+    }
+
+    private async Task<RefreshToken> CreateAndSaveRefreshTokenAsync(int userId, string jwtId, string? ipAddress, CancellationToken ct)
+    {
+        var refreshToken = new RefreshToken
+        {
+            UserId = userId,
+            JwtId = jwtId,
+            Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(64)),
+            ExpiresAt = DateTime.UtcNow.AddDays(_authSettings.RefreshTokenExpirationDays > 0 ? _authSettings.RefreshTokenExpirationDays : 7),
+            CreatedByIp = ipAddress,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        await RefreshTokenRepo.AddAsync(refreshToken, ct);
+        await unitOfWork.CompleteAsync(ct);
+        return refreshToken;
+    }
+
+    private async Task<AuthResponseDto> BuildAuthResponseAsync(User user, string? ipAddress, CancellationToken ct)
+    {
+        var (tokenString, expires, jti) = GenerateJwtTokenDetails(user);
+        var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, jti, ipAddress, ct);
+
+        return new AuthResponseDto(
+            Token: tokenString,
+            Email: user.Email,
+            Expiration: expires,
+            Role: user.Role,
+            UserId: user.Id,
+            FullName: user.FullName,
+            HospitalId: user.HospitalId,
+            RefreshToken: refreshToken.Token,
+            RefreshTokenExpiration: refreshToken.ExpiresAt
+        );
+    }
+
+    private ClaimsPrincipal? GetPrincipalFromExpiredToken(string token)
+    {
+        var tokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateAudience = true,
+            ValidAudience = _authSettings.Audience,
+            ValidateIssuer = true,
+            ValidIssuer = _authSettings.Issuer,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_authSettings.SecretKey)),
+            ValidateLifetime = false, // Critical: Allow reading claims from expired access token
+            ClockSkew = TimeSpan.Zero
+        };
+
+        var tokenHandler = new JwtSecurityTokenHandler();
+        var principal = tokenHandler.ValidateToken(token, tokenValidationParameters, out var securityToken);
+
+        if (securityToken is not JwtSecurityToken jwtSecurityToken ||
+            !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
+        {
+            throw new SecurityTokenException("Invalid token signature or algorithm.");
+        }
+
+        return principal;
+    }
+}

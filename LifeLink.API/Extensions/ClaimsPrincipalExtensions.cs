@@ -1,0 +1,56 @@
+using System.Security.Claims;
+
+namespace LifeLink.API.Extensions;
+
+/// <summary>
+/// Extension methods for ClaimsPrincipal to extract strongly-typed user claims.
+/// </summary>
+public static class ClaimsPrincipalExtensions
+{
+    /// <summary>
+    /// Extracts the integer UserId from the user's claims (ClaimTypes.NameIdentifier or 'sub').
+    /// </summary>
+    public static int? GetUserId(this ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        var idClaim = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                   ?? user.FindFirst("sub")?.Value;
+
+        return int.TryParse(idClaim, out var userId) ? userId : null;
+    }
+
+    /// <summary>
+    /// Extracts the user's role from claims.
+    /// </summary>
+    public static string? GetRole(this ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        return user.FindFirst(ClaimTypes.Role)?.Value
+            ?? user.FindFirst("role")?.Value;
+    }
+
+    /// <summary>
+    /// Extracts the user's associated HospitalId from claims if assigned.
+    /// </summary>
+    public static int? GetHospitalId(this ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        var idClaim = user.FindFirst("hospital_id")?.Value;
+        return int.TryParse(idClaim, out var hospitalId) ? hospitalId : null;
+    }
+
+    /// <summary>
+    /// Returns true if the authenticated user has the Admin role.
+    /// </summary>
+    public static bool IsAdmin(this ClaimsPrincipal user) =>
+        user.IsInRole("Admin") || string.Equals(user.GetRole(), "Admin", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Returns true if the authenticated user has the Hospital role.
+    /// </summary>
+    public static bool IsHospitalStaff(this ClaimsPrincipal user) =>
+        user.IsInRole("Hospital") || string.Equals(user.GetRole(), "Hospital", StringComparison.OrdinalIgnoreCase);
+}
