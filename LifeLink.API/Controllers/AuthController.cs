@@ -190,7 +190,7 @@ public class AuthController(IAuthService authService) : ControllerBase
         [FromBody] RefreshTokenRequestDto dto,
         CancellationToken ct)
     {
-        if (!ModelState.IsValid)
+        if (!ModelState.IsValid)    
         {
             return BadRequest(ModelState);
         }

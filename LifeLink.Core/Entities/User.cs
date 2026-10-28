@@ -40,6 +40,9 @@ public class User : BaseEntity
     // Recorded chronic illnesses or donation eligibility blockers
     public string? MedicalHistory { get; set; }
 
+    // Last blood donation completion timestamp
+    public DateTime? LastDonationDate { get; set; }
+
     // Role-based access control (Admin, Hospital, Donor)
     public string Role { get; set; } = "Donor";
 

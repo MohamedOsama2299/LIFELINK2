@@ -11,4 +11,7 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     IGenericRepository<T> Repository<T>() where T : BaseEntity;
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task<int> CompleteAsync(CancellationToken cancellationToken = default);
+    Task BeginTransactionAsync(CancellationToken cancellationToken = default);
+    Task CommitTransactionAsync(CancellationToken cancellationToken = default);
+    Task RollbackTransactionAsync(CancellationToken cancellationToken = default);
 }

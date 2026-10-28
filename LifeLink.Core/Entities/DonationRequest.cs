@@ -25,6 +25,11 @@ public class DonationRequest : BaseEntity
     public bool IsCancelled { get; set; } = false;
 
     /// <summary>
+    /// UTC timestamp of when this request was completed/fulfilled, if applicable.
+    /// </summary>
+    public DateTime? CompletedAt { get; set; }
+
+    /// <summary>
     /// UTC timestamp of when this request was cancelled, if applicable.
     /// </summary>
     public DateTime? CancelledAt { get; set; }

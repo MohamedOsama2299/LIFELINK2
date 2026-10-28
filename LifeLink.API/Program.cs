@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Hangfire;
 using Hangfire.SqlServer;
 using LifeLink.API.Filters;
+using LifeLink.API.Middleware;
 using LifeLink.BLL.Hubs;
 using LifeLink.BLL.Services;
 using LifeLink.Core.Common;
@@ -53,6 +54,10 @@ builder.Services.AddCors(options =>
         }
     });
 });
+
+// ───── Exception Handling & ProblemDetails (.NET 10) ─────
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+builder.Services.AddProblemDetails();
 
 // ───── Repository & Unit of Work ─────
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
@@ -168,6 +173,8 @@ builder.Services.AddHangfireServer();
 builder.Services.AddScoped<ILocationService, LocationService>();
 builder.Services.AddScoped<IBloodInventoryService, BloodInventoryService>();
 builder.Services.AddScoped<IBloodStockService, BloodStockService>();
+builder.Services.AddScoped<IDonationRequestService, DonationRequestService>();
+builder.Services.AddScoped<IBloodExchangeService, BloodExchangeService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 builder.Services.AddScoped<IAdminService, AdminService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
@@ -206,19 +213,9 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-// ───── Global Exception Handler ─────
-// Must be registered first so it wraps the entire request pipeline.
-// Returns a generic JSON error — no stack traces are ever leaked to clients.
-app.UseExceptionHandler(errorApp =>
-{
-    errorApp.Run(async context =>
-    {
-        context.Response.StatusCode  = StatusCodes.Status500InternalServerError;
-        context.Response.ContentType = "application/json";
-        await context.Response.WriteAsync(
-            "{\"message\":\"An unexpected error occurred. Please try again later.\"}");
-    });
-});
+// ───── Global Exception Handler (.NET 10 IExceptionHandler) ─────
+// Must be registered early so it wraps the entire request pipeline.
+app.UseExceptionHandler();
 
 if (app.Environment.IsDevelopment())
 {

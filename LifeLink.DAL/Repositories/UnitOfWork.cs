@@ -54,6 +54,30 @@ public class UnitOfWork : IUnitOfWork
         return SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Begins a database transaction.
+    /// </summary>
+    public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
+    {
+        await _context.Database.BeginTransactionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Commits the active database transaction.
+    /// </summary>
+    public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)
+    {
+        await _context.Database.CommitTransactionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Rolls back the active database transaction.
+    /// </summary>
+    public async Task RollbackTransactionAsync(CancellationToken cancellationToken = default)
+    {
+        await _context.Database.RollbackTransactionAsync(cancellationToken);
+    }
+
     public void Dispose()
     {
         Dispose(true);

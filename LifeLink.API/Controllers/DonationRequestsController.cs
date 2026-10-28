@@ -16,6 +16,7 @@ namespace LifeLink.API.Controllers;
 public class DonationRequestsController(
     IUnitOfWork unitOfWork,
     ILocationService locationService,
+    IDonationRequestService donationRequestService,
     IHubContext<NotificationHub> hubContext,
     IHubContext<LocationHub> locationHubContext) : ControllerBase
 {
@@ -330,6 +331,68 @@ public class DonationRequestsController(
             .ToList();
 
         return Ok(notices);
+    }
+
+    /// <summary>
+    /// Hospital/Admin cancellation endpoint with intelligent donor rerouting.
+    /// <para>
+    /// When a donor is in-transit:
+    /// <list type="bullet">
+    ///   <item><strong>Scenario A (Rerouted):</strong> Finds a nearby pending request for the same blood type
+    ///         and automatically reassigns the donor, sending SignalR + Email notifications with new destination.</item>
+    ///   <item><strong>Scenario B (FallbackToInventory):</strong> No nearby match found — directs the donor
+    ///         to continue to the original hospital for a general blood inventory donation.</item>
+    /// </list>
+    /// </para>
+    /// </summary>
+    [HttpPost("requests/{requestId:int}/cancel")]
+    [HttpPost("{requestId:int}/staff-cancel")]
+    [HttpPost("/api/requests/{requestId:int}/cancel")]
+    [Authorize(Roles = "Hospital,Admin")]
+    [ProducesResponseType(typeof(CancelRequestResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CancelRequestResponseDto>> CancelRequest(
+        int requestId,
+        [FromBody] CancelRequestDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var callerHospitalId = User.GetHospitalId();
+        var isAdmin = User.IsAdmin();
+
+        try
+        {
+            var result = await donationRequestService.CancelRequestAsync(
+                requestId,
+                dto,
+                callerHospitalId,
+                isAdmin,
+                ct);
+
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>
@@ -689,6 +752,13 @@ public class DonationRequestsController(
         var appleMapsUrl = $"https://maps.apple.com/?saddr={donorLat.Value},{donorLng.Value}&daddr={destLat},{destLng}&dirflg=d";
         var geoUri = $"geo:{destLat},{destLng}?q={destLat},{destLng}({Uri.EscapeDataString(destName)})";
 
+        // ── 1. Update donor live coordinates and set request status to In-Transit ───
+        if (dto.IsSharingActive && (request.Status == "Accepted" || request.Status == "Pending"))
+        {
+            request.Status = "In-Transit";
+            RequestRepo.Update(request);
+        }
+
         // Update donor's current position in the database
         donor.Latitude = donorLat.Value;
         donor.Longitude = donorLng.Value;
@@ -936,7 +1006,7 @@ public class DonationRequestsController(
                 requestId = request.Id,
                 patientName = request.PatientName,
                 bloodType = request.BloodType,
-                urgencyLevel = request.UrgencyLevel,
+                urgencyLevel = request.UrgencyLevel,    
                 distanceKm = Math.Round(distanceKm, 1),
                 hospitalName = request.HospitalName,
                 address = request.Address,
@@ -960,5 +1030,64 @@ public class DonationRequestsController(
         };
 
         _ = hubContext.Clients.Group("urgent-requests").SendAsync("UrgentBloodRequestAlert", generalPayload, ct);
+    }
+
+    /// <summary>
+    /// Finalizes the blood donation flow by transitioning request status to Completed,
+    /// updating the donor's cooldown eligibility date, and automatically adding the donated blood to hospital inventory.
+    /// Restricted to Hospital and Admin roles.
+    /// </summary>
+    /// <param name="requestId">Unique donation request identifier.</param>
+    /// <param name="dto">Completion payload with units donated and optional notes.</param>
+    /// <param name="ct">Cancellation token.</param>
+    [HttpPost("requests/{requestId:int}/complete")]
+    [HttpPost("{requestId:int}/complete")]
+    [HttpPost("/api/requests/{requestId:int}/complete")]
+    [Authorize(Roles = "Hospital,Admin")]
+    [ProducesResponseType(typeof(CompleteDonationResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CompleteDonationResponseDto>> CompleteDonation(
+        int requestId,
+        [FromBody] CompleteDonationDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var callerHospitalId = User.GetHospitalId();
+        var isAdmin = User.IsAdmin();
+
+        try
+        {
+            var result = await donationRequestService.CompleteDonationAsync(
+                requestId,
+                dto,
+                callerHospitalId,
+                isAdmin,
+                ct);
+
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 }

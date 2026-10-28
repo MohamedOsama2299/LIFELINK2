@@ -20,6 +20,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<DonationRequest> DonationRequests => Set<DonationRequest>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<BloodExchangeTransaction> BloodExchangeTransactions => Set<BloodExchangeTransaction>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -38,6 +39,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<BloodRequest>().HasQueryFilter(br => !br.IsDeleted);
         modelBuilder.Entity<BloodDonation>().HasQueryFilter(bd => !bd.IsDeleted);
         modelBuilder.Entity<DonationRequest>().HasQueryFilter(dr => !dr.IsDeleted);
+        modelBuilder.Entity<BloodExchangeTransaction>().HasQueryFilter(bet => !bet.IsDeleted);
         modelBuilder.Entity<Notification>().HasQueryFilter(n => !n.IsDeleted);
         modelBuilder.Entity<RefreshToken>().HasQueryFilter(rt => !rt.IsDeleted);
 

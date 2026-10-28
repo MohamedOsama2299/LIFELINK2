@@ -197,3 +197,70 @@ public record LiveLocationNavigationDto(
     string StatusMessage
 );
 
+/// <summary>
+/// Payload for completing a donation request, verifying units donated and updating hospital inventory.
+/// </summary>
+public record CompleteDonationDto(
+    [System.ComponentModel.DataAnnotations.Range(1, 10, ErrorMessage = "Units donated must be between 1 and 10.")]
+    int UnitsDonated = 1,
+    string? Notes = null
+);
+
+/// <summary>
+/// Response payload returned after successfully completing a donation request.
+/// </summary>
+public record CompleteDonationResponseDto(
+    int RequestId,
+    string Status,
+    DateTime CompletedAt,
+    int DonorId,
+    string DonorName,
+    string BloodType,
+    int UnitsDonated,
+    int HospitalId,
+    string HospitalName,
+    int UpdatedHospitalStockUnits,
+    string Message
+);
+
+/// <summary>
+/// Payload for canceling a donation request. Hospital/Admin only.
+/// </summary>
+public record CancelRequestDto(
+    [System.ComponentModel.DataAnnotations.Required(AllowEmptyStrings = false, ErrorMessage = "A cancellation reason is required.")]
+    [System.ComponentModel.DataAnnotations.StringLength(500, MinimumLength = 5)]
+    string CancellationReason = "Cancelled by hospital staff."
+);
+
+/// <summary>
+/// Notification payload sent to a donor when they are rerouted to a new request
+/// or directed to continue to the hospital as a general inventory donor.
+/// </summary>
+public record RerouteNotificationDto(
+    int OriginalRequestId,
+    int? NewRequestId,
+    string Scenario,           // "Rerouted" | "FallbackToInventory"
+    string Message,
+    string? NewHospitalName,
+    decimal? NewLatitude,
+    decimal? NewLongitude,
+    string? NewHospitalAddress,
+    string? GoogleMapsUrl,
+    DateTime NotifiedAtUtc
+);
+
+/// <summary>
+/// Full response from a Hospital/Admin request cancellation, including reroute outcome.
+/// </summary>
+public record CancelRequestResponseDto(
+    int CancelledRequestId,
+    string CancellationReason,
+    DateTime CancelledAt,
+    string RerouteScenario,           // "Rerouted" | "FallbackToInventory" | "NoActiveDonor"
+    int? ReroutedDonorId,
+    string? ReroutedDonorName,
+    int? NewRequestId,
+    string? NewHospitalName,
+    string Message
+);
+
