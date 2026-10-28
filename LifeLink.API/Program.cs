@@ -281,6 +281,7 @@ using (var scope = app.Services.CreateScope())
 
 // ───── SignalR Hub Mapping ─────
 app.MapHub<NotificationHub>("/hubs/notifications");
+app.MapHub<LocationHub>("/hubs/location");
 
 app.MapControllers();
 

@@ -32,6 +32,11 @@ public class User : BaseEntity
     public string? PasswordResetToken { get; set; }
     public DateTime? PasswordResetTokenExpiresAt { get; set; }
 
+    // Direct Refresh Token properties on User entity
+    public string? RefreshToken { get; set; }
+    public DateTime? RefreshTokenExpiryTime { get; set; }
+    public bool IsRefreshTokenRevoked { get; set; } = false;
+
     // Recorded chronic illnesses or donation eligibility blockers
     public string? MedicalHistory { get; set; }
 

@@ -182,6 +182,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// <param name="dto">Refresh token payload containing the expired access token and refresh token.</param>
     /// <param name="ct">Cancellation token.</param>
     [HttpPost("refresh-token")]
+    [HttpPost("/auth/refresh-token")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -216,6 +217,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// <param name="dto">Payload containing the refresh token to revoke.</param>
     /// <param name="ct">Cancellation token.</param>
     [HttpPost("revoke-token")]
+    [HttpPost("/auth/revoke-token")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> RevokeToken(

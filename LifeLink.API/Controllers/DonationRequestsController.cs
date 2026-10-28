@@ -16,7 +16,8 @@ namespace LifeLink.API.Controllers;
 public class DonationRequestsController(
     IUnitOfWork unitOfWork,
     ILocationService locationService,
-    IHubContext<NotificationHub> hubContext) : ControllerBase
+    IHubContext<NotificationHub> hubContext,
+    IHubContext<LocationHub> locationHubContext) : ControllerBase
 {
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
@@ -777,6 +778,81 @@ public class DonationRequestsController(
             Longitude: donor.Longitude,
             IsSharingActive: true
         ), ct);
+    }
+
+    /// <summary>
+    /// Persists donor's real-time GPS location updates to the database via ILocationService
+    /// and broadcasts the live coordinates to the tracking group via LocationHub.
+    /// </summary>
+    /// <param name="requestId">Donation request identifier.</param>
+    /// <param name="dto">GPS location coordinates (Latitude and Longitude).</param>
+    /// <param name="ct">Cancellation token.</param>
+    [HttpPost("requests/{requestId:int}/location")]
+    [HttpPost("{requestId:int}/location")]
+    [HttpPost("/api/requests/{requestId:int}/location")]
+    [ProducesResponseType(typeof(LocationUpdateResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<LocationUpdateResponseDto>> UpdateLocation(
+        int requestId,
+        [FromBody] LocationUpdateDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var request = await RequestRepo.GetByIdAsync(requestId, ct);
+        if (request is null)
+        {
+            return NotFound(new { message = $"Donation request with ID {requestId} was not found." });
+        }
+
+        // Verify that the donor has accepted this donation request
+        var donationRepo = unitOfWork.Repository<BloodDonation>();
+        var donation = await donationRepo.FirstOrDefaultAsync(
+            d => d.DonationRequestId == requestId && d.UserId == currentUserId.Value &&
+                 (d.Status == "Scheduled" || d.Status == "Completed"),
+            ct);
+
+        if (donation is null)
+        {
+            return BadRequest(new
+            {
+                message = $"Donor {currentUserId.Value} has not accepted donation request #{requestId}."
+            });
+        }
+
+        // Persist donor's updated GPS coordinates to the database via ILocationService
+        var updated = await locationService.UpdateDonorLocationAsync(currentUserId.Value, dto.Latitude, dto.Longitude, ct);
+        if (!updated)
+        {
+            return NotFound(new { message = $"Donor with ID {currentUserId.Value} could not be updated." });
+        }
+
+        // Broadcast real-time coordinates to the SignalR LocationHub tracking group
+        var groupName = $"request_{requestId}";
+        await locationHubContext.Clients.Group(groupName)
+            .SendAsync("ReceiveLocation", requestId.ToString(), dto.Latitude, dto.Longitude, ct);
+
+        var response = new LocationUpdateResponseDto(
+            RequestId: requestId,
+            DonorId: currentUserId.Value,
+            Latitude: dto.Latitude,
+            Longitude: dto.Longitude,
+            UpdatedAtUtc: DateTime.UtcNow,
+            Message: "Donor location successfully updated and broadcasted."
+        );
+
+        return Ok(response);
     }
 
     // ── Private mapper ──────────────────────────────────────────────────────────────

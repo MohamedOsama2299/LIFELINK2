@@ -73,6 +73,12 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.Property(u => u.PasswordResetToken)
                   .HasMaxLength(100);
 
+            entity.Property(u => u.RefreshToken)
+                  .HasMaxLength(256);
+
+            entity.Property(u => u.IsRefreshTokenRevoked)
+                  .HasDefaultValue(false);
+
             entity.Property(u => u.MedicalHistory)
                   .HasMaxLength(2000);
 

@@ -1,4 +1,4 @@
-using System.IdentityModel.Tokens.Jwt;
+    using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -293,6 +293,14 @@ public class AuthService(
 
         RefreshTokenRepo.Update(refreshToken);
         await RefreshTokenRepo.AddAsync(newRefreshToken, ct);
+
+        // Keep User entity fields in sync
+        user.RefreshToken = newRefreshToken.Token;
+        user.RefreshTokenExpiryTime = newRefreshToken.ExpiresAt;
+        user.IsRefreshTokenRevoked = false;
+        user.UpdatedAt = DateTime.UtcNow;
+        UserRepo.Update(user);
+
         await unitOfWork.CompleteAsync(ct);
 
         return new AuthResponseDto(
@@ -332,6 +340,16 @@ public class AuthService(
         token.UpdatedAt = DateTime.UtcNow;
 
         RefreshTokenRepo.Update(token);
+
+        // Keep User entity fields in sync
+        var user = await UserRepo.GetByIdAsync(token.UserId, ct);
+        if (user != null && user.RefreshToken == token.Token)
+        {
+            user.IsRefreshTokenRevoked = true;
+            user.UpdatedAt = DateTime.UtcNow;
+            UserRepo.Update(user);
+        }
+
         await unitOfWork.CompleteAsync(ct);
     }
 
@@ -400,6 +418,14 @@ public class AuthService(
     {
         var (tokenString, expires, jti) = GenerateJwtTokenDetails(user);
         var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, jti, ipAddress, ct);
+
+        // Keep User entity properties synchronized
+        user.RefreshToken = refreshToken.Token;
+        user.RefreshTokenExpiryTime = refreshToken.ExpiresAt;
+        user.IsRefreshTokenRevoked = false;
+        user.UpdatedAt = DateTime.UtcNow;
+        UserRepo.Update(user);
+        await unitOfWork.CompleteAsync(ct);
 
         return new AuthResponseDto(
             Token: tokenString,
