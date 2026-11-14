@@ -1,5 +1,6 @@
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace LifeLink.BLL.Services;
@@ -8,27 +9,29 @@ namespace LifeLink.BLL.Services;
 /// Service implementing scheduled background job tasks for Hangfire / Quartz.NET:
 /// - Expiring outdated donation requests past their deadline.
 /// - Sending 90-day eligibility recovery reminders to donors.
+/// Uses IServiceScopeFactory to create isolated DbContext scopes per job execution,
+/// preventing DbContext concurrency collisions during background processing.
 /// </summary>
 public class BackgroundJobService(
-    IUnitOfWork unitOfWork,
-    INotificationService notificationService,
+    IServiceScopeFactory serviceScopeFactory,
     ILogger<BackgroundJobService> logger) : IBackgroundJobService
 {
-    private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
-    private IGenericRepository<BloodDonation> DonationRepo => unitOfWork.Repository<BloodDonation>();
-    private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
-    private IGenericRepository<Notification> NotificationRepo => unitOfWork.Repository<Notification>();
-
     public async Task<int> CheckAndExpireRequestsAsync(CancellationToken ct = default)
     {
         logger.LogInformation("BackgroundJob: Starting hourly request expiration check at {Time} UTC...", DateTime.UtcNow);
 
-        var activeRequests = await RequestRepo.FindAsync(
+        using var scope = serviceScopeFactory.CreateScope();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+
+        var requestRepo = unitOfWork.Repository<DonationRequest>();
+
+        var activeRequests = await requestRepo.FindAsync(
             r => !r.IsFulfilled && !r.IsCancelled && r.Status != "Expired",
             ct);
 
         var now = DateTime.UtcNow;
-        var expiredCount = 0;
+        var expiredRequests = new List<DonationRequest>();
 
         foreach (var req in activeRequests)
         {
@@ -56,22 +59,35 @@ public class BackgroundJobService(
                 req.Status = "Expired";
                 req.IsCancelled = true;
                 req.CancelledAt = now;
-                RequestRepo.Update(req);
-                expiredCount++;
-
-                // Notify requester that their request has expired
-                _ = notificationService.SendNotificationToUserAsync(
-                    req.UserId,
-                    "Donation Request Expired",
-                    $"Your blood request for '{req.PatientName}' ({req.BloodType}) has expired. You may submit a new request if assistance is still needed.",
-                    ct);
+                requestRepo.Update(req);
+                expiredRequests.Add(req);
             }
         }
 
+        var expiredCount = expiredRequests.Count;
+
         if (expiredCount > 0)
         {
+            // Strictly await persistence sequentially before sending any side-effects
             await unitOfWork.CompleteAsync(ct);
-            logger.LogInformation("BackgroundJob: Successfully expired {Count} donation requests.", expiredCount);
+            logger.LogInformation("BackgroundJob: Successfully expired {Count} donation requests in database.", expiredCount);
+
+            // Notify requesters sequentially using awaited calls to avoid concurrency collisions
+            foreach (var req in expiredRequests)
+            {
+                try
+                {
+                    await notificationService.SendNotificationToUserAsync(
+                        req.UserId,
+                        "Donation Request Expired",
+                        $"Your blood request for '{req.PatientName}' ({req.BloodType}) has expired. You may submit a new request if assistance is still needed.",
+                        ct);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "BackgroundJob: Failed to send expiration notification to user {UserId} for request {RequestId}.", req.UserId, req.Id);
+                }
+            }
         }
         else
         {
@@ -85,8 +101,16 @@ public class BackgroundJobService(
     {
         logger.LogInformation("BackgroundJob: Starting daily donor eligibility reminder scan at {Time} UTC...", DateTime.UtcNow);
 
-        var donations = await DonationRepo.FindAsync(d => d.Status == "Completed", ct);
-        var users = (await UserRepo.FindAsync(u => u.IsActive, ct)).ToDictionary(u => u.Id);
+        using var scope = serviceScopeFactory.CreateScope();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+
+        var donationRepo = unitOfWork.Repository<BloodDonation>();
+        var userRepo = unitOfWork.Repository<User>();
+        var notificationRepo = unitOfWork.Repository<Notification>();
+
+        var donations = await donationRepo.FindAsync(d => d.Status == "Completed", ct);
+        var users = (await userRepo.FindAsync(u => u.IsActive, ct)).ToDictionary(u => u.Id);
 
         var now = DateTime.UtcNow;
         var reminderCount = 0;
@@ -94,7 +118,7 @@ public class BackgroundJobService(
         // Only load notifications created in the past 14 days to check for duplicates.
         // This avoids loading the entire Notifications table into memory as it grows.
         var cutoffDate = now.AddDays(-14);
-        var recentEligibilityNotifications = await NotificationRepo.FindAsync(
+        var recentEligibilityNotifications = await notificationRepo.FindAsync(
             n => n.CreatedAt >= cutoffDate &&
                  n.Title.Contains("Eligible to Donate"),
             ct);
@@ -115,19 +139,24 @@ public class BackgroundJobService(
             if (daysSince >= 90.0 && daysSince <= 97.0)
             {
                 // Check if we already sent an eligibility reminder in the past 14 days.
-                // recentEligibilityNotifications is already filtered at DB level (title + cutoff date).
-                var alreadyReminded = recentEligibilityNotifications.Any(n =>
-                    n.UserId == user.Id);
+                var alreadyReminded = recentEligibilityNotifications.Any(n => n.UserId == user.Id);
 
                 if (!alreadyReminded)
                 {
-                    await notificationService.SendNotificationToUserAsync(
-                        user.Id,
-                        "You Are Eligible to Donate Blood Again!",
-                        $"Hello {user.FullName}, 90 days have passed since your last donation on {item.LastDonationDate:yyyy-MM-dd}. You are now eligible to donate blood again and help save lives!",
-                        ct);
+                    try
+                    {
+                        await notificationService.SendNotificationToUserAsync(
+                            user.Id,
+                            "You Are Eligible to Donate Blood Again!",
+                            $"Hello {user.FullName}, 90 days have passed since your last donation on {item.LastDonationDate:yyyy-MM-dd}. You are now eligible to donate blood again and help save lives!",
+                            ct);
 
-                    reminderCount++;
+                        reminderCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "BackgroundJob: Failed to send eligibility reminder to donor {UserId}.", user.Id);
+                    }
                 }
             }
         }

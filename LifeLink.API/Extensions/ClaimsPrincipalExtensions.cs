@@ -33,12 +33,14 @@ public static class ClaimsPrincipalExtensions
 
     /// <summary>
     /// Extracts the user's associated HospitalId from claims if assigned.
+    /// Supports standardized 'hospital_id' claim with fallback to 'HospitalId'.
     /// </summary>
     public static int? GetHospitalId(this ClaimsPrincipal user)
     {
         ArgumentNullException.ThrowIfNull(user);
 
-        var idClaim = user.FindFirst("hospital_id")?.Value;
+        var idClaim = user.FindFirst("hospital_id")?.Value
+                   ?? user.FindFirst("HospitalId")?.Value;
         return int.TryParse(idClaim, out var hospitalId) ? hospitalId : null;
     }
 

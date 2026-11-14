@@ -14,8 +14,10 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
 {
     /// <summary>
     /// Retrieves blood stock records across all registered hospitals with optional filtering.
+    /// Restricted to Hospital staff and Admins to prevent unauthorized exposure of nationwide hospital inventories.
     /// </summary>
     [HttpGet]
+    [Authorize(Roles = "Hospital,Admin")]
     public async Task<ActionResult<IEnumerable<BloodInventoryDto>>> GetAll(
         [FromQuery] string? bloodType = null,
         [FromQuery] bool lowStockOnly = false,

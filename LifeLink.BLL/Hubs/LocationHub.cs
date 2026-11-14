@@ -1,3 +1,7 @@
+using System.Security.Claims;
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
 namespace LifeLink.BLL.Hubs;
@@ -6,8 +10,16 @@ namespace LifeLink.BLL.Hubs;
 /// Real-time SignalR Hub for live donor GPS tracking during navigation to the hospital.
 /// Mapped at /hubs/location.
 /// </summary>
+[Authorize]
 public class LocationHub : Hub
 {
+    private readonly IUnitOfWork _unitOfWork;
+
+    public LocationHub(IUnitOfWork unitOfWork)
+    {
+        _unitOfWork = unitOfWork;
+    }
+
     /// <summary>
     /// Broadcasts real-time coordinates to all subscribers in the tracking group for the given request ID.
     /// </summary>
@@ -22,11 +34,59 @@ public class LocationHub : Hub
 
     /// <summary>
     /// Subscribes the caller connection to the live tracking group for a donation request.
+    /// Validates that the caller is the requester, the assigned donor, or has Hospital/Admin role.
     /// </summary>
     /// <param name="requestId">Donation request identifier.</param>
     public async Task JoinTrackingGroup(string requestId)
     {
-        await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+        var user = Context.User;
+        if (user == null || !user.Identity?.IsAuthenticated == true)
+        {
+            throw new HubException("Unauthorized: Authentication required.");
+        }
+
+        // Admin and Hospital users are allowed to monitor tracking
+        if (user.IsInRole("Admin") || user.IsInRole("Hospital"))
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+            return;
+        }
+
+        if (!int.TryParse(requestId, out var reqId))
+        {
+            throw new HubException("Invalid request ID format.");
+        }
+
+        var userIdClaim = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                       ?? user.FindFirst("sub")?.Value
+                       ?? Context.UserIdentifier;
+
+        if (!int.TryParse(userIdClaim, out var currentUserId))
+        {
+            throw new HubException("Unauthorized: Invalid user identifier.");
+        }
+
+        // Check if caller is the requester
+        var request = await _unitOfWork.Repository<DonationRequest>().GetByIdAsync(reqId);
+        if (request != null && request.UserId == currentUserId)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+            return;
+        }
+
+        // Check if caller is the assigned donor for this request
+        var donation = await _unitOfWork.Repository<BloodDonation>().FirstOrDefaultAsync(d =>
+            d.DonationRequestId == reqId &&
+            d.UserId == currentUserId &&
+            (d.Status == "Scheduled" || d.Status == "In-Transit" || d.Status == "Completed"));
+
+        if (donation != null)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+            return;
+        }
+
+        throw new HubException("Unauthorized: You do not have permission to join the tracking group for this donation request.");
     }
 
     /// <summary>

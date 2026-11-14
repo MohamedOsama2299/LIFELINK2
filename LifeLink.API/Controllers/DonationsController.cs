@@ -1,4 +1,4 @@
-using LifeLink.API.Extensions;
+﻿using LifeLink.API.Extensions;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -10,7 +10,7 @@ namespace LifeLink.API.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
-public class DonationsController(IUnitOfWork unitOfWork) : ControllerBase
+public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eligibilityService) : ControllerBase
 {
     private IGenericRepository<BloodDonation> DonationRepo => unitOfWork.Repository<BloodDonation>();
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -55,26 +55,16 @@ public class DonationsController(IUnitOfWork unitOfWork) : ControllerBase
             return BadRequest(new { message = "Donor is not eligible to donate due to recorded medical restrictions in profile." });
         }
 
-        // Enforce 90-day (3 months) cooldown rule between completed donations
-        var previousDonations = await DonationRepo.FindAsync(
-            d => d.UserId == currentUserId.Value && d.Status == "Completed",
-            ct);
-
-        var lastCompletedDonation = previousDonations.OrderByDescending(d => d.DonationDate).FirstOrDefault();
-        if (lastCompletedDonation is not null)
+        // Enforce 90-day cooldown donor eligibility rule via IEligibilityService
+        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
+        if (!eligibility.IsEligible)
         {
-            var daysSinceLast = (DateTime.UtcNow - lastCompletedDonation.DonationDate).TotalDays;
-            if (daysSinceLast < 90.0)
+            return BadRequest(new
             {
-                var daysRemaining = (int)Math.Ceiling(90.0 - daysSinceLast);
-                var nextEligible = lastCompletedDonation.DonationDate.AddDays(90);
-                return BadRequest(new
-                {
-                    message = $"Donor is not eligible to donate. A minimum 90-day recovery period is required between donations. You will be eligible again on {nextEligible:yyyy-MM-dd} ({daysRemaining} days remaining).",
-                    nextEligibleDate = nextEligible,
-                    daysRemaining = daysRemaining
-                });
-            }
+                message = eligibility.ReasonMessage,
+                nextEligibleDate = eligibility.NextEligibleDate,
+                daysRemaining = eligibility.DaysRemaining
+            });
         }
 
         // 2. Verify DonationRequest exists
@@ -202,7 +192,7 @@ public class DonationsController(IUnitOfWork unitOfWork) : ControllerBase
     /// Guard conditions:
     /// <list type="bullet">
     ///   <item>Only the donor who owns the donation may call this.</item>
-    ///   <item>The donation must currently be in "Cancelled" state — i.e. it was
+    ///   <item>The donation must currently be in "Cancelled" state â€” i.e. it was
     ///         cancelled as a side-effect of <c>POST /api/DonationRequests/{id}/cancel</c>.</item>
     /// </list>
     /// </remarks>
@@ -267,3 +257,4 @@ public class DonationsController(IUnitOfWork unitOfWork) : ControllerBase
         return Ok(response);
     }
 }
+

@@ -4,9 +4,7 @@ using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-
 namespace LifeLink.API.Controllers;
-
 [ApiController]
 [Route("api/[controller]")]
 public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locationService) : ControllerBase

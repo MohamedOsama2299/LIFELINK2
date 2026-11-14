@@ -1,17 +1,20 @@
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using LifeLink.DAL.Data;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LifeLink.DAL.Repositories;
 
 /// <summary>
 /// Unit of Work implementation.
-/// Uses a Hashtable and reflection to dynamically instantiate and cache generic repository instances.
+/// Uses a Hashtable and reflection to dynamically instantiate and cache generic repository instances,
+/// and manages active database transactions.
 /// </summary>
 public class UnitOfWork : IUnitOfWork
 {
     private readonly ApplicationDbContext _context;
     private readonly Dictionary<string, object> _repositories = new();
+    private IDbContextTransaction? _currentTransaction;
     private bool _disposed;
 
     public UnitOfWork(ApplicationDbContext context)
@@ -55,11 +58,16 @@ public class UnitOfWork : IUnitOfWork
     }
 
     /// <summary>
-    /// Begins a database transaction.
+    /// Begins a database transaction if not already started.
     /// </summary>
     public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _context.Database.BeginTransactionAsync(cancellationToken);
+        if (_currentTransaction is not null)
+        {
+            return;
+        }
+
+        _currentTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
     }
 
     /// <summary>
@@ -67,7 +75,27 @@ public class UnitOfWork : IUnitOfWork
     /// </summary>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _context.Database.CommitTransactionAsync(cancellationToken);
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+            if (_currentTransaction is not null)
+            {
+                await _currentTransaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch
+        {
+            await RollbackTransactionAsync(cancellationToken);
+            throw;
+        }
+        finally
+        {
+            if (_currentTransaction is not null)
+            {
+                await _currentTransaction.DisposeAsync();
+                _currentTransaction = null;
+            }
+        }
     }
 
     /// <summary>
@@ -75,7 +103,21 @@ public class UnitOfWork : IUnitOfWork
     /// </summary>
     public async Task RollbackTransactionAsync(CancellationToken cancellationToken = default)
     {
-        await _context.Database.RollbackTransactionAsync(cancellationToken);
+        try
+        {
+            if (_currentTransaction is not null)
+            {
+                await _currentTransaction.RollbackAsync(cancellationToken);
+            }
+        }
+        finally
+        {
+            if (_currentTransaction is not null)
+            {
+                await _currentTransaction.DisposeAsync();
+                _currentTransaction = null;
+            }
+        }
     }
 
     public void Dispose()
@@ -86,6 +128,12 @@ public class UnitOfWork : IUnitOfWork
 
     public async ValueTask DisposeAsync()
     {
+        if (_currentTransaction is not null)
+        {
+            await _currentTransaction.DisposeAsync();
+            _currentTransaction = null;
+        }
+
         await _context.DisposeAsync();
         Dispose(false);
         GC.SuppressFinalize(this);
@@ -97,6 +145,8 @@ public class UnitOfWork : IUnitOfWork
         {
             if (disposing)
             {
+                _currentTransaction?.Dispose();
+                _currentTransaction = null;
                 _context.Dispose();
                 _repositories.Clear();
             }

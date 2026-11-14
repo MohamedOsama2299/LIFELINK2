@@ -1,4 +1,4 @@
-using LifeLink.Core.DTOs;
+﻿using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 
@@ -7,7 +7,7 @@ namespace LifeLink.BLL.Services;
 /// <summary>
 /// Service responsible for handling replacement blood donations / exchanges at hospitals.
 /// </summary>
-public class BloodExchangeService(IUnitOfWork unitOfWork) : IBloodExchangeService
+public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService eligibilityService) : IBloodExchangeService
 {
     private const int MinimumDonationIntervalDays = 90;
 
@@ -28,16 +28,14 @@ public class BloodExchangeService(IUnitOfWork unitOfWork) : IBloodExchangeServic
         var donorUser = await userRepo.FirstOrDefaultAsync(u => u.NationalId == dto.DonorNationalId, ct);
 
         // Check 90-day cooldown eligibility if donor is registered
-        if (donorUser?.LastDonationDate is not null)
+        if (donorUser is not null)
         {
-            var daysSinceDonation = (DateTime.UtcNow - donorUser.LastDonationDate.Value).TotalDays;
-            if (daysSinceDonation < MinimumDonationIntervalDays)
+            var eligibility = await eligibilityService.GetEligibilityDetailsAsync(donorUser.Id, ct);
+            if (!eligibility.IsEligible)
             {
-                var remainingDays = (int)Math.Ceiling(MinimumDonationIntervalDays - daysSinceDonation);
-                var nextEligibleDate = donorUser.LastDonationDate.Value.AddDays(MinimumDonationIntervalDays);
                 throw new InvalidOperationException(
                     $"Donor with National ID {dto.DonorNationalId} is currently not eligible to donate. " +
-                    $"Cooldown period of {MinimumDonationIntervalDays} days is active ({remainingDays} days remaining, next eligible on {nextEligibleDate:yyyy-MM-dd}).");
+                    eligibility.ReasonMessage);
             }
         }
 
@@ -136,4 +134,5 @@ public class BloodExchangeService(IUnitOfWork unitOfWork) : IBloodExchangeServic
         }
     }
 }
+
 

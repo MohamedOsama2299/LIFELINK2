@@ -1,3 +1,4 @@
+﻿using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
 using LifeLink.Core.Exceptions;
 using Microsoft.AspNetCore.Diagnostics;
@@ -19,6 +20,12 @@ public sealed class GlobalExceptionHandler(
         Exception exception,
         CancellationToken cancellationToken)
     {
+        if (httpContext.Response.HasStarted)
+        {
+            logger.LogWarning("Response has already started; GlobalExceptionHandler cannot modify the response.");
+            return false;
+        }
+
         var (statusCode, title, defaultDetail) = MapException(exception);
 
         // Security logging: Log warning for client/domain errors, error for unhandled server failures
@@ -80,6 +87,12 @@ public sealed class GlobalExceptionHandler(
     {
         return exception switch
         {
+            DbUpdateConcurrencyException => (
+                StatusCodes.Status409Conflict,
+                "Conflict",
+                "The resource was modified or updated concurrently by another operation. Please refresh and try again."
+            ),
+
             NotFoundException or KeyNotFoundException => (
                 StatusCodes.Status404NotFound,
                 "Resource Not Found",
@@ -131,7 +144,9 @@ public sealed class GlobalExceptionHandler(
         403 => "https://tools.ietf.org/html/rfc7231#section-6.5.3",
         404 => "https://tools.ietf.org/html/rfc7231#section-6.5.4",
         408 => "https://tools.ietf.org/html/rfc7231#section-6.5.7",
+        409 => "https://tools.ietf.org/html/rfc7231#section-6.5.8",
         _   => "https://tools.ietf.org/html/rfc7231#section-6.6.1"
     };
 }
+
 

@@ -1,3 +1,4 @@
+﻿using LifeLink.Core.Exceptions;
 using System.Security.Claims;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Interfaces;
@@ -64,8 +65,9 @@ public class BloodExchangeController(
 
     private async Task<int> ResolveHospitalIdAsync(CancellationToken ct)
     {
-        // 1. If user claim has HospitalId
-        var hospitalIdClaim = User.FindFirst("HospitalId")?.Value;
+        // 1. If user claim has hospital_id / HospitalId
+        var hospitalIdClaim = User.FindFirst("hospital_id")?.Value
+                           ?? User.FindFirst("HospitalId")?.Value;
         if (int.TryParse(hospitalIdClaim, out var claimHospitalId) && claimHospitalId > 0)
         {
             return claimHospitalId;
@@ -82,22 +84,19 @@ public class BloodExchangeController(
             }
         }
 
-        // 3. Fallback: If Admin, take first hospital in the database or hospital query parameter
+        // 3. If Admin, require explicit hospitalId query parameter
         if (User.IsInRole("Admin"))
         {
-            if (Request.Query.TryGetValue("hospitalId", out var queryVal) && int.TryParse(queryVal, out var qHospitalId))
+            if (Request.Query.TryGetValue("hospitalId", out var queryVal) && int.TryParse(queryVal, out var qHospitalId) && qHospitalId > 0)
             {
                 return qHospitalId;
             }
 
-            var firstHospital = await unitOfWork.Repository<LifeLink.Core.Entities.Hospital>().FirstOrDefaultAsync(h => !h.IsDeleted, ct);
-            if (firstHospital != null)
-            {
-                return firstHospital.Id;
-            }
+            throw new BadRequestException("Admin must explicitly provide a valid target hospitalId query parameter.");
         }
 
         throw new InvalidOperationException("Unable to determine hospital context for this exchange. Please specify or associate a hospital.");
     }
 }
+
 
