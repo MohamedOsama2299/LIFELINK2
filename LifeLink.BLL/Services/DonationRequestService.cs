@@ -555,4 +555,3 @@ public class DonationRequestService(
         return R * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
     }
 }
-

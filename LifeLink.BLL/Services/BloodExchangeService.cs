@@ -134,5 +134,3 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
         }
     }
 }
-
-

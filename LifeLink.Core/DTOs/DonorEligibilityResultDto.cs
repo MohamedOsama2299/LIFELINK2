@@ -10,4 +10,3 @@ public record DonorEligibilityResultDto(
     int DaysRemaining,
     string ReasonMessage
 );
-

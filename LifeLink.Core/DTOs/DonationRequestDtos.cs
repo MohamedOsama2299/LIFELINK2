@@ -263,4 +263,3 @@ public record CancelRequestResponseDto(
     string? NewHospitalName,
     string Message
 );
-

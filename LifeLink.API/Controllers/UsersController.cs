@@ -26,7 +26,7 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
         var result = users.Select(u => new UserResponseDto(
             u.Id,
             u.FullName,
-            u.Email,    
+            u.Email,
             u.PhoneNumber,
             u.BloodType,
             u.DateOfBirth,

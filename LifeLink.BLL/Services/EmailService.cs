@@ -14,15 +14,33 @@ namespace LifeLink.BLL.Services
     {
         private readonly EmailSettings _settings = emailOptions.Value;
 
+        /// <summary>
+        /// Resolves the effective SMTP password securely from EmailSettings, Environment Variables,
+        /// or User Secrets, stripping any grouping spaces.
+        /// </summary>
+        private string GetEffectiveAppPassword()
+        {
+            var rawPassword = !string.IsNullOrWhiteSpace(_settings.AppPassword)
+                ? _settings.AppPassword
+                : (Environment.GetEnvironmentVariable("SMTP_APP_PASSWORD")
+                   ?? Environment.GetEnvironmentVariable("SMTP_PASSWORD")
+                   ?? Environment.GetEnvironmentVariable("EmailSettings__AppPassword")
+                   ?? string.Empty);
+
+            return rawPassword.Replace(" ", "").Trim();
+        }
+
         public async Task SendEmailAsync(string toEmail, string subject, string htmlBody, CancellationToken ct = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(toEmail);
             ArgumentException.ThrowIfNullOrWhiteSpace(subject);
 
+            var effectiveAppPassword = GetEffectiveAppPassword();
+
             // Check if SMTP settings are unconfigured or placeholder
             if (string.IsNullOrWhiteSpace(_settings.SenderEmail) ||
-                string.IsNullOrWhiteSpace(_settings.AppPassword) ||
-                _settings.AppPassword.Contains("your-app-password-here", StringComparison.OrdinalIgnoreCase))
+                string.IsNullOrWhiteSpace(effectiveAppPassword) ||
+                effectiveAppPassword.Contains("your-app-password-here", StringComparison.OrdinalIgnoreCase))
             {
                 logger.LogWarning("EmailSettings are unconfigured or contain placeholder credentials. Simulating email dispatch to '{ToEmail}'. Subject: '{Subject}'", toEmail, subject);
                 return;
@@ -53,9 +71,9 @@ namespace LifeLink.BLL.Services
 
                 await client.ConnectAsync(_settings.SmtpServer, _settings.SmtpPort, socketOption, ct);
 
-                if (!string.IsNullOrWhiteSpace(_settings.AppPassword))
+                if (!string.IsNullOrWhiteSpace(effectiveAppPassword))
                 {
-                    await client.AuthenticateAsync(_settings.SenderEmail, _settings.AppPassword, ct);
+                    await client.AuthenticateAsync(_settings.SenderEmail, effectiveAppPassword, ct);
                 }
 
                 await client.SendAsync(message, ct);

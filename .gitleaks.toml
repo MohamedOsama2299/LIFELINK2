@@ -1,0 +1,23 @@
+# Gitleaks configuration for LifeLink (.NET 10 Clean Architecture)
+title = "LifeLink Gitleaks Configuration"
+
+[extend]
+# Extends default Gitleaks rule set
+
+[allowlist]
+description = "Ignore benign framework files, migrations, and build output"
+paths = [
+    '''(?i)LifeLink\.DAL[/\\]Migrations[/\\].*''',
+    '''(?i).*\.Designer\.cs$''',
+    '''(?i)[/\\]bin[/\\].*''',
+    '''(?i)[/\\]obj[/\\].*''',
+    '''(?i).*\.suo$''',
+    '''(?i).*\.user$'''
+]
+
+regexes = [
+    # Allow dummy placeholder/example keys in documentation and template files
+    '''(?i)your[-_]?app[-_]?password[-_]?here''',
+    '''(?i)your[-_]?api[-_]?key''',
+    '''(?i)example[-_]?token'''
+]

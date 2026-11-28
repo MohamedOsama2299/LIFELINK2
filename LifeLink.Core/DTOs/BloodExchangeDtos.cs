@@ -51,4 +51,3 @@ public record BloodExchangeResponseDto(
     string DonorNationalId,
     string? Notes = null
 );
-

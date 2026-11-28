@@ -25,4 +25,3 @@ public class BloodExchangeTransaction : BaseEntity
     public string? Notes { get; set; }
     public DateTime ProcessedAtUtc { get; set; } = DateTime.UtcNow;
 }
-

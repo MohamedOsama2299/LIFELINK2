@@ -23,4 +23,3 @@ public interface IEligibilityService
     /// <returns>Detailed eligibility result DTO.</returns>
     Task<DonorEligibilityResultDto> GetEligibilityDetailsAsync(int userId, CancellationToken ct = default);
 }
-

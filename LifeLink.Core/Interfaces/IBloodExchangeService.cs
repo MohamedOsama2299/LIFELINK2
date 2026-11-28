@@ -12,4 +12,3 @@ public interface IBloodExchangeService
         CreateBloodExchangeDto dto,
         CancellationToken ct = default);
 }
-

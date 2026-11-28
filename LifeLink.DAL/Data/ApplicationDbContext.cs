@@ -21,6 +21,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<BloodExchangeTransaction> BloodExchangeTransactions => Set<BloodExchangeTransaction>();
+    public DbSet<AppointmentSlot> AppointmentSlots => Set<AppointmentSlot>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -40,6 +41,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<BloodDonation>().HasQueryFilter(bd => !bd.IsDeleted);
         modelBuilder.Entity<DonationRequest>().HasQueryFilter(dr => !dr.IsDeleted);
         modelBuilder.Entity<BloodExchangeTransaction>().HasQueryFilter(bet => !bet.IsDeleted);
+        modelBuilder.Entity<AppointmentSlot>().HasQueryFilter(s => !s.IsDeleted);
         modelBuilder.Entity<Notification>().HasQueryFilter(n => !n.IsDeleted);
         modelBuilder.Entity<RefreshToken>().HasQueryFilter(rt => !rt.IsDeleted);
 
@@ -179,6 +181,25 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasOne(n => n.User)
                   .WithMany(u => u.Notifications)
                   .HasForeignKey(n => n.UserId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ───── AppointmentSlot ───────────────────────────────────────────────────────
+        modelBuilder.Entity<AppointmentSlot>(entity =>
+        {
+            entity.Property(s => s.DonorName).HasMaxLength(200);
+            entity.Property(s => s.DonorPhone).HasMaxLength(20);
+
+            // RowVersion maps to SQL Server rowversion / timestamp column
+            entity.Property(s => s.RowVersion)
+                  .IsRowVersion()
+                  .IsConcurrencyToken();
+
+            entity.HasIndex(s => new { s.HospitalId, s.SlotStartUtc });
+
+            entity.HasOne(s => s.Hospital)
+                  .WithMany()
+                  .HasForeignKey(s => s.HospitalId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
     }

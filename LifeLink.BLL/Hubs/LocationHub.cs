@@ -103,4 +103,3 @@ public class LocationHub : Hub
     /// </summary>
     private static string GetGroupName(string requestId) => $"request_{requestId}";
 }
-

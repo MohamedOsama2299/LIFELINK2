@@ -1,0 +1,89 @@
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  # ─────────────────────────────────────────────────────────────────────────────
+  #  1. Secret & Sensitive Data Scanning (Gitleaks)
+  # ─────────────────────────────────────────────────────────────────────────────
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: Detect hardcoded secrets, keys, and tokens (Gitleaks)
+        description: Detects hardcoded credentials, API keys, passwords, and tokens before committing.
+        entry: gitleaks dir .
+        language: system
+        pass_filenames: false
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  #  2. Git, Security & File Safety Hooks
+  # ─────────────────────────────────────────────────────────────────────────────
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      # Prevent committing unencrypted private keys (RSA, SSH, PGP, etc.)
+      - id: detect-private-key
+        name: Detect unencrypted private keys
+
+      # Prevent committing unresolved merge conflicts
+      - id: check-merge-conflict
+        name: Check for merge conflict markers
+
+      # Prevent file name case collisions between Windows and Linux/macOS
+      - id: check-case-conflict
+        name: Check for file case conflicts
+
+      # Prevent accidentally staging large files (> 2MB)
+      - id: check-added-large-files
+        name: Check for large files
+        args: ['--maxkb=2048']
+
+      # Syntax validation
+      - id: check-yaml
+        name: Validate YAML syntax
+      - id: check-json
+        name: Validate JSON syntax
+        exclude: (?x)^(
+            .*appsettings.*\.json|
+            .*launchSettings\.json
+          )$
+
+      # Whitespace and formatting hygiene
+      - id: end-of-file-fixer
+        name: Ensure newline at end of file
+        exclude: (?x)^(
+            LifeLink\.DAL/Migrations/.*|
+            .*\.Designer\.cs|
+            .*\.min\.(js|css)
+          )$
+      - id: trailing-whitespace
+        name: Trim trailing whitespace
+        exclude: (?x)^(
+            LifeLink\.DAL/Migrations/.*|
+            .*\.Designer\.cs|
+            .*\.min\.(js|css)
+          )$
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  #  3. .NET Build Check, Linter & Automated Test Suite
+  # ─────────────────────────────────────────────────────────────────────────────
+  - repo: local
+    hooks:
+      # Verifies the entire solution builds without compilation errors
+      - id: dotnet-build
+        name: .NET Build Check
+        description: Compiles the solution to verify zero build errors before committing.
+        entry: dotnet build LifeLink.slnx -c Debug
+        language: system
+        pass_filenames: false
+        files: \.(cs|csproj|slnx)$
+
+      # Executes automated unit and integration tests
+      - id: dotnet-test
+        name: .NET Automated Test Suite
+        description: Runs automated test suite to prevent regressions from being committed.
+        entry: dotnet test LifeLink.slnx --no-build -c Debug
+        language: system
+        pass_filenames: false
+        files: \.(cs|csproj|slnx)$

@@ -98,5 +98,3 @@ public class BloodExchangeController(
         throw new InvalidOperationException("Unable to determine hospital context for this exchange. Please specify or associate a hospital.");
     }
 }
-
-

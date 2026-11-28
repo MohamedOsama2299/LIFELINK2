@@ -1006,7 +1006,7 @@ public class DonationRequestsController(
                 requestId = request.Id,
                 patientName = request.PatientName,
                 bloodType = request.BloodType,
-                urgencyLevel = request.UrgencyLevel,    
+                urgencyLevel = request.UrgencyLevel,
                 distanceKm = Math.Round(distanceKm, 1),
                 hospitalName = request.HospitalName,
                 address = request.Address,

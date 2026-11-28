@@ -148,5 +148,3 @@ public sealed class GlobalExceptionHandler(
         _   => "https://tools.ietf.org/html/rfc7231#section-6.6.1"
     };
 }
-
-

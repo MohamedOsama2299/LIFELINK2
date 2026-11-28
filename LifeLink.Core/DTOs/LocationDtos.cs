@@ -26,4 +26,3 @@ public record LocationUpdateResponseDto(
     DateTime UpdatedAtUtc,
     string Message
 );
-

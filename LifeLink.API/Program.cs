@@ -180,10 +180,35 @@ builder.Services.AddScoped<IAdminService, AdminService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IBackgroundJobService, BackgroundJobService>();
 builder.Services.AddScoped<IEligibilityService, EligibilityService>();
+builder.Services.AddScoped<IAiAgentService, AiAgentService>();
 
 
 // ───── Email & Notification Services ─────
-builder.Services.Configure<EmailSettings>(builder.Configuration.GetSection(EmailSettings.SectionName));
+builder.Services.Configure<EmailSettings>(options =>
+{
+    builder.Configuration.GetSection(EmailSettings.SectionName).Bind(options);
+
+    // Retrieve securely from Environment Variables or IConfiguration / User Secrets
+    var envAppPassword = Environment.GetEnvironmentVariable("SMTP_APP_PASSWORD")
+                      ?? Environment.GetEnvironmentVariable("SMTP_PASSWORD")
+                      ?? builder.Configuration["SMTP_APP_PASSWORD"]
+                      ?? builder.Configuration["SMTP_PASSWORD"]
+                      ?? builder.Configuration["EmailSettings:AppPassword"];
+
+    if (!string.IsNullOrWhiteSpace(envAppPassword))
+    {
+        options.AppPassword = envAppPassword;
+    }
+
+    var envSenderEmail = Environment.GetEnvironmentVariable("SMTP_SENDER_EMAIL")
+                      ?? builder.Configuration["SMTP_SENDER_EMAIL"]
+                      ?? builder.Configuration["EmailSettings:SenderEmail"];
+
+    if (!string.IsNullOrWhiteSpace(envSenderEmail))
+    {
+        options.SenderEmail = envSenderEmail;
+    }
+});
 builder.Services.AddScoped<IEmailService, EmailService>();
 
 builder.Services.AddControllers();
