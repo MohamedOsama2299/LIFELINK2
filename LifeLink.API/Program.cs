@@ -28,10 +28,17 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 
 // ───── CORS Configuration ─────
 // Allowed origins are read from configuration (Cors:AllowedOrigins).
-// Populate via env vars (Cors__AllowedOrigins__0=https://...) or appsettings.
+// Populate via environment variables (e.g., Cors__AllowedOrigins__0) or an appsettings.Production.json file.
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
     .Get<string[]>() ?? [];
+
+// In Production we enforce a strict whitelist – the list must not be empty.
+if (!builder.Environment.IsDevelopment() && allowedOrigins.Length == 0)
+{
+    throw new InvalidOperationException(
+        "CORS configuration missing. In production you must provide at least one allowed origin via configuration or environment variables.");
+}
 
 builder.Services.AddCors(options =>
 {
