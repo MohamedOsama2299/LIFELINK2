@@ -12,6 +12,7 @@ namespace LifeLink.BLL.Services;
 public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryService
 {
     private IGenericRepository<BloodInventory> InventoryRepo => unitOfWork.Repository<BloodInventory>();
+    private IGenericRepository<BloodBatch> BatchRepo => unitOfWork.Repository<BloodBatch>();
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
 
     public async Task<IReadOnlyList<BloodInventoryDto>> GetHospitalInventoryAsync(int hospitalId, CancellationToken ct = default)
@@ -341,6 +342,160 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
 
         await unitOfWork.CompleteAsync(ct);
         return await GetHospitalInventorySummaryAsync(hospitalId, ct);
+    }
+
+    public async Task<BloodBatchDto> AddBatchAsync(
+        int hospitalId,
+        string bloodType,
+        int units,
+        DateTime? collectedAtUtc = null,
+        DateTime? expiresAtUtc = null,
+        string? notes = null,
+        CancellationToken ct = default)
+    {
+        if (units <= 0)
+        {
+            throw new ArgumentException("Units must be greater than zero.", nameof(units));
+        }
+
+        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
+        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
+            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
+
+        var collected = collectedAtUtc ?? DateTime.UtcNow;
+        var expires = expiresAtUtc ?? collected.AddDays(35);
+
+        var batch = new BloodBatch
+        {
+            HospitalId = hospitalId,
+            BloodType = normalizedType,
+            Units = units,
+            CollectedAtUtc = collected,
+            ExpiresAtUtc = expires,
+            IsExpired = expires <= DateTime.UtcNow,
+            Notes = notes
+        };
+
+        await BatchRepo.AddAsync(batch, ct);
+        await unitOfWork.CompleteAsync(ct);
+
+        await RecalculateAvailableAsync(hospitalId, normalizedType, ct);
+
+        return new BloodBatchDto(
+            Id: batch.Id,
+            HospitalId: batch.HospitalId,
+            HospitalName: hospital.Name,
+            BloodType: batch.BloodType,
+            Units: batch.Units,
+            CollectedAtUtc: batch.CollectedAtUtc,
+            ExpiresAtUtc: batch.ExpiresAtUtc,
+            IsExpired: batch.IsExpired,
+            Notes: batch.Notes
+        );
+    }
+
+    public async Task<IReadOnlyList<BloodBatchDto>> GetExpiringSoonAsync(
+        int hospitalId,
+        int days = 7,
+        CancellationToken ct = default)
+    {
+        if (days < 0)
+        {
+            throw new ArgumentException("Days must be zero or greater.", nameof(days));
+        }
+
+        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
+            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
+
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddDays(days);
+
+        var batches = await BatchRepo.FindAsync(
+            b => b.HospitalId == hospitalId &&
+                 !b.IsExpired &&
+                 b.ExpiresAtUtc >= now &&
+                 b.ExpiresAtUtc <= cutoff,
+            ct);
+
+        return batches
+            .OrderBy(b => b.ExpiresAtUtc)
+            .Select(b => new BloodBatchDto(
+                Id: b.Id,
+                HospitalId: b.HospitalId,
+                HospitalName: hospital.Name,
+                BloodType: b.BloodType,
+                Units: b.Units,
+                CollectedAtUtc: b.CollectedAtUtc,
+                ExpiresAtUtc: b.ExpiresAtUtc,
+                IsExpired: b.IsExpired,
+                Notes: b.Notes
+            ))
+            .ToList();
+    }
+
+    public async Task<int> RecalculateAvailableAsync(
+        int hospitalId,
+        string bloodType,
+        CancellationToken ct = default)
+    {
+        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
+        var now = DateTime.UtcNow;
+
+        var activeBatches = await BatchRepo.FindAsync(
+            b => b.HospitalId == hospitalId &&
+                 b.BloodType == normalizedType &&
+                 !b.IsExpired &&
+                 b.ExpiresAtUtc > now,
+            ct);
+
+        var totalUnits = activeBatches.Sum(b => b.Units);
+
+        var stock = await InventoryRepo.FirstOrDefaultAsync(
+            i => i.HospitalId == hospitalId && i.BloodType == normalizedType,
+            ct);
+
+        if (stock is null)
+        {
+            stock = new BloodInventory
+            {
+                HospitalId = hospitalId,
+                BloodType = normalizedType,
+                UnitsAvailable = totalUnits,
+                LastUpdated = now
+            };
+            await InventoryRepo.AddAsync(stock, ct);
+        }
+        else
+        {
+            stock.UnitsAvailable = totalUnits;
+            stock.LastUpdated = now;
+            InventoryRepo.Update(stock);
+        }
+
+        await unitOfWork.CompleteAsync(ct);
+        return totalUnits;
+    }
+
+    public async Task TryCreditVerifiedDonationAsync(
+        int hospitalId,
+        string bloodType,
+        int unitsDonated,
+        int donationId,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            await AddStockAsync(
+                hospitalId,
+                bloodType,
+                unitsDonated > 0 ? unitsDonated : 1,
+                $"Receipt verified for donation #{donationId}",
+                ct);
+        }
+        catch (Exception)
+        {
+            // Stock was updated or handled; continue
+        }
     }
 
     private static BloodInventoryDto MapToDto(BloodInventory entity, string hospitalName) =>

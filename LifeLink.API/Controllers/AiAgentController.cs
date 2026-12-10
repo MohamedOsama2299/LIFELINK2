@@ -1,3 +1,4 @@
+using LifeLink.API.Extensions;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -71,7 +72,7 @@ public class AiAgentController(IAiAgentService aiAgentService) : ControllerBase
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        var result = await aiAgentService.BookAppointmentAsync(dto, ct);
+        var result = await aiAgentService.BookAppointmentAsync(dto, User.GetUserId(), ct);
         return Ok(result);
     }
 

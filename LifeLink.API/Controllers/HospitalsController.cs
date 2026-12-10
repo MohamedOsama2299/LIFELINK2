@@ -1,4 +1,5 @@
 using LifeLink.API.Extensions;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -123,11 +124,11 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
     /// <param name="dto">Optional receipt verification notes.</param>
     /// <param name="ct">Cancellation token.</param>
     [HttpPost("donations/{id:int}/verify-receipt")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<DonationResponseDto>> VerifyReceipt(
         int id,
         [FromBody] VerifyReceiptDto? dto,
-        [FromServices] IBloodStockService bloodStockService,
+        [FromServices] IBloodInventoryService bloodInventoryService,
         CancellationToken ct)
     {
         var donationRepo = unitOfWork.Repository<BloodDonation>();
@@ -141,6 +142,10 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
         {
             return BadRequest(new { message = $"Blood donation with ID {id} is already verified as received by hospital on {donation.VerifiedAt:yyyy-MM-dd HH:mm}." });
         }
+
+        DonationRequest? linkedRequest = donation.DonationRequestId.HasValue
+            ? await unitOfWork.Repository<DonationRequest>().GetByIdAsync(donation.DonationRequestId.Value, ct)
+            : null;
 
         // Determine verifying hospital
         int hospitalId;
@@ -157,7 +162,6 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
                 });
             }
 
-            var linkedRequest = await unitOfWork.Repository<DonationRequest>().GetByIdAsync(donation.DonationRequestId.Value, ct);
             if (linkedRequest?.HospitalId is null)
             {
                 return BadRequest(new
@@ -171,12 +175,13 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
         }
         else
         {
-            var userHospitalId = User.GetHospitalId();
-            if (!userHospitalId.HasValue)
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue || linkedRequest?.HospitalId != callerHospitalId.Value)
             {
                 return Forbid();
             }
-            hospitalId = userHospitalId.Value;
+
+            hospitalId = callerHospitalId.Value;
         }
 
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct);
@@ -187,6 +192,7 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
 
         // Mark receipt verified
         donation.IsVerifiedByHospital = true;
+        if (donation.Status == "Pending") donation.Status = "Completed";
         donation.VerifiedAt = DateTime.UtcNow;
         donation.VerifiedByHospitalId = hospitalId;
         if (!string.IsNullOrWhiteSpace(dto?.Notes))
@@ -199,21 +205,13 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
         donationRepo.Update(donation);
         await unitOfWork.CompleteAsync(ct);
 
-        // Automatically update the hospital's blood stock
-        try
-        {
-            await bloodStockService.UpdateStockUnitsAsync(new UpdateBloodStockDto(
-                HospitalId: hospitalId,
-                BloodType: donation.BloodType,
-                QuantityUnits: donation.UnitsDonated > 0 ? donation.UnitsDonated : 1,
-                Operation: "Add",
-                Notes: $"Receipt verified for donation #{donation.Id}"
-            ), ct);
-        }
-        catch (Exception)
-        {
-            // Stock was updated or handled; continue
-        }
+        // Automatically update the hospital's blood inventory
+        await bloodInventoryService.TryCreditVerifiedDonationAsync(
+            hospitalId,
+            donation.BloodType,
+            donation.UnitsDonated,
+            donation.Id,
+            ct);
 
         var response = new DonationResponseDto(
             donation.Id,
@@ -239,7 +237,7 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
     /// <param name="dto">Hospital assignment payload.</param>
     /// <param name="ct">Cancellation token.</param>
     [HttpPost("requests/{requestId:int}/assign")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<DonationRequestResponseDto>> AssignRequestToHospital(
         int requestId,
         [FromBody] AssignHospitalDto dto,
@@ -247,11 +245,26 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        int? callerHospitalId = null;
+        if (!User.IsAdmin())
+        {
+            callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue || dto.HospitalId != callerHospitalId.Value)
+            {
+                return Forbid();
+            }
+        }
+
         var requestRepo = unitOfWork.Repository<DonationRequest>();
         var request = await requestRepo.GetByIdAsync(requestId, ct);
         if (request is null)
         {
             return NotFound(new { message = $"Donation request with ID {requestId} was not found." });
+        }
+
+        if (!User.IsAdmin() && request.HospitalId.HasValue && request.HospitalId.Value != callerHospitalId!.Value)
+        {
+            return Forbid();
         }
 
         var hospital = await HospitalRepo.GetByIdAsync(dto.HospitalId, ct);

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using LifeLink.Core.Common;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -45,8 +46,8 @@ public class LocationHub : Hub
             throw new HubException("Unauthorized: Authentication required.");
         }
 
-        // Admin and Hospital users are allowed to monitor tracking
-        if (user.IsInRole("Admin") || user.IsInRole("Hospital"))
+        // Admin and Hospital staff users are allowed to monitor tracking
+        if (user.IsInRole(AppRoles.Admin) || user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin))
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
             return;

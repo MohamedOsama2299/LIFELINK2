@@ -24,4 +24,8 @@ public class BloodDonation : BaseEntity
     // Optional foreign key to the associated DonationRequest
     public int? DonationRequestId { get; set; }
     public DonationRequest? DonationRequest { get; set; }
+
+    // Optional foreign key to the associated AppointmentSlot
+    public int? AppointmentSlotId { get; set; }
+    public AppointmentSlot? AppointmentSlot { get; set; }
 }

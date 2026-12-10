@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using LifeLink.Core.Common;
 
 namespace LifeLink.API.Extensions;
 
@@ -51,8 +52,8 @@ public static class ClaimsPrincipalExtensions
         user.IsInRole("Admin") || string.Equals(user.GetRole(), "Admin", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Returns true if the authenticated user has the Hospital role.
+    /// Returns true if the authenticated user has the Hospital or HospitalAdmin role.
     /// </summary>
     public static bool IsHospitalStaff(this ClaimsPrincipal user) =>
-        user.IsInRole("Hospital") || string.Equals(user.GetRole(), "Hospital", StringComparison.OrdinalIgnoreCase);
+        user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin) || AppRoles.IsHospitalRole(user.GetRole());
 }

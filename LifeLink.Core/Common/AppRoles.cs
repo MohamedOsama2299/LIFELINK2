@@ -9,6 +9,8 @@ public static class AppRoles
     public const string Hospital = "Hospital";
     public const string HospitalAdmin = "HospitalAdmin";
     public const string Donor = "Donor";
+    public const string HospitalStaff = Hospital + "," + HospitalAdmin;
+    public const string HospitalStaffOrAdmin = HospitalStaff + "," + Admin;
 
     public static readonly string[] All = [ Admin, Hospital, HospitalAdmin, Donor ];
 

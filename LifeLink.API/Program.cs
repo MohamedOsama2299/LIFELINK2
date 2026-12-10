@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
@@ -9,6 +10,7 @@ using LifeLink.BLL.Hubs;
 using LifeLink.BLL.Services;
 using LifeLink.Core.Common;
 using LifeLink.Core.Entities;
+using LifeLink.Core.Enums;
 using LifeLink.Core.Interfaces;
 using LifeLink.DAL.Data;
 using LifeLink.DAL.Repositories;
@@ -71,24 +73,36 @@ builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped(typeof(IGenericRepository<>), typeof(GenericRepository<>));
 
 // ───── Auth Settings & Password Hasher ─────
+builder.Services.AddMemoryCache();
 var authSection = builder.Configuration.GetSection(AuthSettings.SectionName);
-builder.Services.Configure<AuthSettings>(authSection);
 var authSettings = authSection.Get<AuthSettings>() ?? new AuthSettings();
+var generatedEphemeralDevKey = false;
 
 if (string.IsNullOrWhiteSpace(authSettings.SecretKey))
 {
-    throw new InvalidOperationException(
-        "JWT SecretKey is not configured. Please set 'AuthSettings:SecretKey' via .NET User Secrets " +
-        "(e.g., dotnet user-secrets set \"AuthSettings:SecretKey\" \"<key>\" --project LifeLink.API) " +
-        "or the 'AuthSettings__SecretKey' environment variable.");
+    if (builder.Environment.IsDevelopment())
+    {
+        authSettings.SecretKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+        generatedEphemeralDevKey = true;
+    }
+    else
+    {
+        throw new InvalidOperationException(
+            "JWT SecretKey is not configured. Please set 'AuthSettings:SecretKey' via .NET User Secrets or the 'AuthSettings__SecretKey' environment variable.");
+    }
 }
-
-if (Encoding.UTF8.GetByteCount(authSettings.SecretKey) < 32)
+else if (!builder.Environment.IsDevelopment() && authSettings.SecretKey.Length < 32)
 {
     throw new InvalidOperationException(
-        $"JWT SecretKey is too short ({Encoding.UTF8.GetByteCount(authSettings.SecretKey)} bytes). " +
-        "It must be at least 256 bits (32 bytes) for HMAC-SHA256 signing.");
+        $"JWT SecretKey ('AuthSettings:SecretKey') is too short ({authSettings.SecretKey.Length} characters). " +
+        "It must be at least 32 characters long.");
 }
+
+builder.Services.Configure<AuthSettings>(options =>
+{
+    authSection.Bind(options);
+    options.SecretKey = authSettings.SecretKey;
+});
 
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<IAuthService, AuthService>();
@@ -135,16 +149,18 @@ builder.Services.AddAuthentication(options =>
 builder.Services.AddAuthorization();
 
 // ───── Rate Limiting ─────
-// Fixed-window limiter for authentication endpoints: 10 requests per minute per client IP.
+// Fixed-window limiter per client IP for authentication endpoints: 10 requests per minute.
 builder.Services.AddRateLimiter(limiterOptions =>
 {
-    limiterOptions.AddFixedWindowLimiter("auth-limiter", windowOptions =>
-    {
-        windowOptions.Window            = TimeSpan.FromMinutes(1);
-        windowOptions.PermitLimit       = 10;
-        windowOptions.QueueLimit        = 0;
-        windowOptions.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-    });
+    limiterOptions.AddPolicy("auth-limiter", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                Window = TimeSpan.FromMinutes(1),
+                PermitLimit = 10,
+                QueueLimit = 0
+            }));
 
     // Return 429 with a JSON body instead of the default plain-text response
     limiterOptions.OnRejected = async (context, cancellationToken) =>
@@ -179,7 +195,6 @@ builder.Services.AddHangfireServer();
 // ───── Application Services ─────
 builder.Services.AddScoped<ILocationService, LocationService>();
 builder.Services.AddScoped<IBloodInventoryService, BloodInventoryService>();
-builder.Services.AddScoped<IBloodStockService, BloodStockService>();
 builder.Services.AddScoped<IDonationRequestService, DonationRequestService>();
 builder.Services.AddScoped<IBloodExchangeService, BloodExchangeService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
@@ -246,6 +261,12 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+if (generatedEphemeralDevKey)
+{
+    app.Logger.LogWarning(
+        "AuthSettings:SecretKey is not configured. Generated an ephemeral 64-byte signing key for Development; tokens will reset on restart.");
+}
+
 // ───── Global Exception Handler (.NET 10 IExceptionHandler) ─────
 // Must be registered early so it wraps the entire request pipeline.
 app.UseExceptionHandler();
@@ -267,6 +288,38 @@ if (app.Environment.IsDevelopment())
                .WithOpenApiRoutePattern("/swagger/v1/swagger.json")
                .WithTheme(ScalarTheme.Purple);
     });
+
+    // Seed default Admin user in Development if none exists
+    using var seedScope = app.Services.CreateScope();
+    var seedUnitOfWork = seedScope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+    var seedPasswordHasher = seedScope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>();
+    var existingAdmin = await seedUnitOfWork.Repository<User>()
+        .FirstOrDefaultAsync(u => u.Role == AppRoles.Admin);
+
+    if (existingAdmin is null)
+    {
+        var adminFullName = app.Configuration["SeedAdmin:FullName"] ?? "System Admin";
+        var adminEmail = app.Configuration["SeedAdmin:Email"] ?? "admin@lifelink.local";
+        var adminPassword = app.Configuration["SeedAdmin:Password"] ?? "Admin@12345";
+
+        var adminUser = new User
+        {
+            FullName = adminFullName,
+            Email = adminEmail.Trim().ToLowerInvariant(),
+            BloodType = "O+",
+            Gender = Gender.Male,
+            NationalId = "30001011234567",
+            DateOfBirth = new DateTime(1990, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            IsActive = true,
+            Role = AppRoles.Admin,
+            HospitalId = null
+        };
+        adminUser.PasswordHash = seedPasswordHasher.HashPassword(adminUser, adminPassword);
+
+        await seedUnitOfWork.Repository<User>().AddAsync(adminUser);
+        await seedUnitOfWork.CompleteAsync();
+        app.Logger.LogInformation("Seeded development admin user: {Email}", adminUser.Email);
+    }
 }
 
 if (!app.Environment.IsDevelopment())
@@ -306,6 +359,18 @@ using (var scope = app.Services.CreateScope())
     recurringJobManager.AddOrUpdate<IBackgroundJobService>(
         "donor-eligibility-reminder-daily",
         job => job.SendDonorEligibilityRemindersAsync(CancellationToken.None),
+        Cron.Daily);
+
+    // 3. Pending Donation Verification Reminder Job: Runs every 6 hours
+    recurringJobManager.AddOrUpdate<IBackgroundJobService>(
+        "pending-donation-verification-6h",
+        job => job.NotifyPendingDonationVerificationsAsync(CancellationToken.None),
+        "0 */6 * * *");
+
+    // 4. Blood Batch Expiry Job: Runs daily to mark expired batches and recalculate inventory
+    recurringJobManager.AddOrUpdate<IBackgroundJobService>(
+        "blood-batch-expiry-daily",
+        job => job.ExpireBloodBatchesAsync(CancellationToken.None),
         Cron.Daily);
 }
 

@@ -1,4 +1,4 @@
-﻿using LifeLink.API.Extensions;
+using LifeLink.API.Extensions;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -37,6 +37,14 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         if (donor is null)
         {
             return Unauthorized(new { message = $"Donor with ID {currentUserId.Value} does not exist." });
+        }
+
+        var existingPendingDonation = await DonationRepo.FirstOrDefaultAsync(
+            d => d.UserId == currentUserId.Value && d.Status == "Pending",
+            ct);
+        if (existingPendingDonation is not null)
+        {
+            return BadRequest(new { message = "You already have a donation awaiting hospital confirmation." });
         }
 
         if (!donor.IsActive)
@@ -87,18 +95,13 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
             BloodType = !string.IsNullOrEmpty(donor.BloodType) ? donor.BloodType : request.BloodType,
             UnitsDonated = dto.UnitsDonated > 0 ? dto.UnitsDonated : 1,
             DonationDate = DateTime.UtcNow,
-            Status = "Completed",
+            Status = "Pending",
             Notes = dto.Notes
         };
 
-        // 4. Update the donation request status to fulfilled
-        request.IsFulfilled = true;
-        request.Status = "Fulfilled";
-
         await DonationRepo.AddAsync(donation, ct);
-        RequestRepo.Update(request);
 
-        // Commit both changes atomically within the same transaction
+        // Commit changes atomically within the same transaction
         await unitOfWork.CompleteAsync(ct);
 
         var response = new DonationResponseDto(
@@ -137,6 +140,17 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         int donorId,
         CancellationToken ct)
     {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        if (donorId != currentUserId.Value && !User.IsAdmin() && !User.IsHospitalStaff())
+        {
+            return Forbid();
+        }
+
         var donations = await DonationRepo.FindAsync(d => d.UserId == donorId, ct);
 
         var result = donations.Select(d => new DonationResponseDto(
@@ -160,10 +174,21 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         int id,
         CancellationToken ct)
     {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
         var donation = await DonationRepo.GetByIdAsync(id, ct);
         if (donation is null)
         {
             return NotFound(new { message = $"Donation with ID {id} was not found." });
+        }
+
+        if (donation.UserId != currentUserId.Value && !User.IsAdmin() && !User.IsHospitalStaff())
+        {
+            return Forbid();
         }
 
         var response = new DonationResponseDto(

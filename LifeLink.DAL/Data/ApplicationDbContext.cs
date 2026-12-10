@@ -14,7 +14,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<User> Users => Set<User>();
     public DbSet<Hospital> Hospitals => Set<Hospital>();
     public DbSet<BloodInventory> BloodInventories => Set<BloodInventory>();
-    public DbSet<BloodStock> BloodStocks => Set<BloodStock>();
+    public DbSet<BloodBatch> BloodBatches => Set<BloodBatch>();
     public DbSet<BloodRequest> BloodRequests => Set<BloodRequest>();
     public DbSet<BloodDonation> BloodDonations => Set<BloodDonation>();
     public DbSet<DonationRequest> DonationRequests => Set<DonationRequest>();
@@ -36,7 +36,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<User>().HasQueryFilter(u => !u.IsDeleted);
         modelBuilder.Entity<Hospital>().HasQueryFilter(h => !h.IsDeleted);
         modelBuilder.Entity<BloodInventory>().HasQueryFilter(bi => !bi.IsDeleted);
-        modelBuilder.Entity<BloodStock>().HasQueryFilter(bs => !bs.IsDeleted);
+        modelBuilder.Entity<BloodBatch>().HasQueryFilter(bb => !bb.IsDeleted);
         modelBuilder.Entity<BloodRequest>().HasQueryFilter(br => !br.IsDeleted);
         modelBuilder.Entity<BloodDonation>().HasQueryFilter(bd => !bd.IsDeleted);
         modelBuilder.Entity<DonationRequest>().HasQueryFilter(dr => !dr.IsDeleted);
@@ -123,19 +123,18 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .OnDelete(DeleteBehavior.Cascade);
         });
 
-        // ───── BloodStock Configuration ─────
-        modelBuilder.Entity<BloodStock>(entity =>
+        modelBuilder.Entity<BloodBatch>(entity =>
         {
-            entity.Property(bs => bs.BloodType)
-                  .HasConversion<string>()
-                  .HasMaxLength(20);
+            entity.Property(bb => bb.BloodType)
+                  .IsRequired()
+                  .HasMaxLength(5);
 
-            entity.HasIndex(bs => new { bs.HospitalId, bs.BloodType });
+            entity.HasIndex(bb => new { bb.HospitalId, bb.BloodType, bb.ExpiresAtUtc });
 
-            entity.HasOne(bs => bs.Hospital)
-                  .WithMany(h => h.BloodStocks)
-                  .HasForeignKey(bs => bs.HospitalId)
-                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(bb => bb.Hospital)
+                  .WithMany()
+                  .HasForeignKey(bb => bb.HospitalId)
+                  .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<DonationRequest>(entity =>
@@ -169,6 +168,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .WithMany(h => h.VerifiedDonations)
                   .HasForeignKey(bd => bd.VerifiedByHospitalId)
                   .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(bd => bd.AppointmentSlot)
+                  .WithMany()
+                  .HasForeignKey(bd => bd.AppointmentSlotId)
+                  .OnDelete(DeleteBehavior.NoAction);
+
+            entity.HasIndex(d => d.UserId)
+                  .HasFilter("[Status] = 'Pending'")
+                  .IsUnique();
         });
 
         // ───── Notification ─────────────────────────────────────────────────────────
@@ -201,6 +209,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .WithMany()
                   .HasForeignKey(s => s.HospitalId)
                   .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(s => s.DonorUser)
+                  .WithMany()
+                  .HasForeignKey(s => s.DonorUserId)
+                  .OnDelete(DeleteBehavior.SetNull);
         });
     }
 

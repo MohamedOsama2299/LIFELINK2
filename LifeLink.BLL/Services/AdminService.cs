@@ -14,7 +14,6 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
 {
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
-    private IGenericRepository<BloodStock> StockRepo => unitOfWork.Repository<BloodStock>();
     private IGenericRepository<BloodInventory> InventoryRepo => unitOfWork.Repository<BloodInventory>();
     private IGenericRepository<BloodDonation> DonationRepo => unitOfWork.Repository<BloodDonation>();
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -25,7 +24,6 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
         var hospitals = await HospitalRepo.GetAllAsync(ct);
         var requests = await RequestRepo.GetAllAsync(ct);
         var donations = await DonationRepo.GetAllAsync(ct);
-        var bloodStocks = await StockRepo.GetAllAsync(ct);
         var inventories = await InventoryRepo.GetAllAsync(ct);
 
         var totalDonors = users.Count(u => string.IsNullOrWhiteSpace(u.Role) || u.Role.Equals(AppRoles.Donor, StringComparison.OrdinalIgnoreCase));
@@ -33,10 +31,7 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
         var activeRequests = requests.Count(r => !r.IsFulfilled && !r.IsCancelled && !string.Equals(r.Status, "Expired", StringComparison.OrdinalIgnoreCase));
         var completedDonations = donations.Count(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase));
 
-        // Use BloodStocks if populated, otherwise fallback to BloodInventories
-        var totalStock = bloodStocks.Count > 0
-            ? bloodStocks.Sum(s => s.QuantityUnits)
-            : inventories.Sum(i => i.UnitsAvailable);
+        var totalStock = inventories.Sum(i => i.UnitsAvailable);
 
         return new AdminDashboardSummaryDto(
             TotalDonors: totalDonors,

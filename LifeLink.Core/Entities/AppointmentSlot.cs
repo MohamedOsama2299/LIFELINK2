@@ -15,6 +15,12 @@ public class AppointmentSlot : BaseEntity
     /// <summary>Whether this slot has been reserved by a donor.</summary>
     public bool IsBooked { get; set; } = false;
 
+    /// <summary>Optional foreign key to the registered donor user who booked the slot.</summary>
+    public int? DonorUserId { get; set; }
+
+    /// <summary>Navigation property to the donor user.</summary>
+    public User? DonorUser { get; set; }
+
     /// <summary>Name of the donor who booked the slot (denormalized for quick read).</summary>
     public string? DonorName { get; set; }
 

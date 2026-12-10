@@ -1,5 +1,6 @@
-﻿using LifeLink.Core.Exceptions;
+using LifeLink.Core.Exceptions;
 using System.Security.Claims;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -12,7 +13,7 @@ namespace LifeLink.API.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/blood-exchange")]
-[Authorize(Roles = "Hospital,Admin")]
+[Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
 public class BloodExchangeController(
     IBloodExchangeService bloodExchangeService,
     IUnitOfWork unitOfWork) : ControllerBase

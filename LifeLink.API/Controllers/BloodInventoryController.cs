@@ -17,7 +17,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Restricted to Hospital staff and Admins to prevent unauthorized exposure of nationwide hospital inventories.
     /// </summary>
     [HttpGet]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<IEnumerable<BloodInventoryDto>>> GetAll(
         [FromQuery] string? bloodType = null,
         [FromQuery] bool lowStockOnly = false,
@@ -25,6 +25,18 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
         CancellationToken ct = default)
     {
         var inventories = await inventoryService.GetAllInventoriesAsync(bloodType, lowStockOnly, threshold, ct);
+
+        if (!User.IsAdmin())
+        {
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue)
+            {
+                return Forbid();
+            }
+
+            inventories = inventories.Where(i => i.HospitalId == callerHospitalId.Value).ToList();
+        }
+
         return Ok(inventories);
     }
 
@@ -32,8 +44,14 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Retrieves stock levels for all standard blood groups at a specific hospital.
     /// </summary>
     [HttpGet("hospital/{hospitalId:int}")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<IEnumerable<BloodInventoryDto>>> GetByHospital(int hospitalId, CancellationToken ct)
     {
+        if (!EnsureHospitalAuthorization(hospitalId, out var errorResult))
+        {
+            return errorResult!;
+        }
+
         try
         {
             var stocks = await inventoryService.GetHospitalInventoryAsync(hospitalId, ct);
@@ -49,8 +67,14 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Retrieves a complete inventory summary for a specific hospital, including totals and alert counts.
     /// </summary>
     [HttpGet("hospital/{hospitalId:int}/summary")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<HospitalInventorySummaryDto>> GetHospitalSummary(int hospitalId, CancellationToken ct)
     {
+        if (!EnsureHospitalAuthorization(hospitalId, out var errorResult))
+        {
+            return errorResult!;
+        }
+
         try
         {
             var summary = await inventoryService.GetHospitalInventorySummaryAsync(hospitalId, ct);
@@ -66,8 +90,14 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Retrieves stock for a specific blood group at a specific hospital.
     /// </summary>
     [HttpGet("hospital/{hospitalId:int}/{bloodType}")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<BloodInventoryDto>> GetStock(int hospitalId, string bloodType, CancellationToken ct)
     {
+        if (!EnsureHospitalAuthorization(hospitalId, out var errorResult))
+        {
+            return errorResult!;
+        }
+
         var stock = await inventoryService.GetStockAsync(hospitalId, bloodType, ct);
         if (stock is null)
         {
@@ -81,11 +111,28 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Retrieves low stock alerts for blood groups below the alert threshold (default &lt;= 5 units).
     /// </summary>
     [HttpGet("alerts")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<IEnumerable<LowStockAlertDto>>> GetAlerts(
         [FromQuery] int? hospitalId = null,
         [FromQuery] int threshold = 5,
         CancellationToken ct = default)
     {
+        if (!User.IsAdmin())
+        {
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue)
+            {
+                return Forbid();
+            }
+
+            if (hospitalId.HasValue && hospitalId.Value != callerHospitalId.Value)
+            {
+                return Forbid();
+            }
+
+            hospitalId = callerHospitalId.Value;
+        }
+
         var alerts = await inventoryService.GetLowStockAlertsAsync(hospitalId, threshold, ct);
         return Ok(alerts);
     }
@@ -95,7 +142,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Restricted to Hospital staff and Admins.
     /// </summary>
     [HttpPost("add")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<BloodInventoryDto>> AddStock([FromBody] AdjustStockDto dto, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
@@ -125,7 +172,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Restricted to Hospital staff and Admins.
     /// </summary>
     [HttpPost("deduct")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<BloodInventoryDto>> DeductStock([FromBody] AdjustStockDto dto, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
@@ -159,7 +206,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Restricted to Hospital staff and Admins.
     /// </summary>
     [HttpPut("set")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<BloodInventoryDto>> SetStock([FromBody] UpdateStockDto dto, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
@@ -189,7 +236,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Restricted to Hospital staff and Admins.
     /// </summary>
     [HttpPost("transfer")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<IActionResult> TransferStock([FromBody] TransferStockDto dto, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
@@ -223,7 +270,7 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
     /// Initializes missing standard blood groups with 0 units for a newly added hospital.
     /// </summary>
     [HttpPost("hospital/{hospitalId:int}/initialize")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     public async Task<ActionResult<HospitalInventorySummaryDto>> InitializeHospital(int hospitalId, CancellationToken ct)
     {
         if (!EnsureHospitalAuthorization(hospitalId, out var errorResult))
@@ -239,6 +286,72 @@ public class BloodInventoryController(IBloodInventoryService inventoryService) :
         catch (KeyNotFoundException ex)
         {
             return NotFound(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Adds a tracked blood batch with collection and expiry dates, and recalculates available stock.
+    /// </summary>
+    [HttpPost("batches")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
+    public async Task<ActionResult<BloodBatchDto>> AddBatch([FromBody] CreateBloodBatchDto dto, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        if (!EnsureHospitalAuthorization(dto.HospitalId, out var errorResult))
+        {
+            return errorResult!;
+        }
+
+        try
+        {
+            var batch = await inventoryService.AddBatchAsync(
+                dto.HospitalId,
+                dto.BloodType,
+                dto.Units,
+                dto.CollectedAtUtc,
+                dto.ExpiresAtUtc,
+                dto.Notes,
+                ct);
+            return Ok(batch);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Retrieves non-expired blood batches for a hospital expiring within the specified number of days.
+    /// </summary>
+    [HttpGet("hospital/{hospitalId:int}/expiring")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
+    public async Task<ActionResult<IEnumerable<BloodBatchDto>>> GetExpiringSoon(
+        int hospitalId,
+        [FromQuery] int days = 7,
+        CancellationToken ct = default)
+    {
+        if (!EnsureHospitalAuthorization(hospitalId, out var errorResult))
+        {
+            return errorResult!;
+        }
+
+        try
+        {
+            var batches = await inventoryService.GetExpiringSoonAsync(hospitalId, days, ct);
+            return Ok(batches);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
     }
 

@@ -7,6 +7,7 @@ using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -20,8 +21,11 @@ public class AuthService(
     IUnitOfWork unitOfWork,
     IOptions<AuthSettings> authSettingsOptions,
     IPasswordHasher<User> passwordHasher,
-    IEmailService emailService) : IAuthService
+    IEmailService emailService,
+    IMemoryCache memoryCache) : IAuthService
 {
+    private const int MaxFailedResetAttempts = 5;
+    private static readonly TimeSpan ResetLockoutDuration = TimeSpan.FromMinutes(15);
     private readonly AuthSettings _authSettings = authSettingsOptions.Value;
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
     private IGenericRepository<RefreshToken> RefreshTokenRepo => unitOfWork.Repository<RefreshToken>();
@@ -48,24 +52,14 @@ public class AuthService(
             }
         }
 
-        // Validate role (defaults to Donor; supports Hospital, HospitalAdmin, Admin)
-        var role = !string.IsNullOrWhiteSpace(dto.Role) && AppRoles.IsValid(dto.Role)
-            ? dto.Role.Trim()
-            : AppRoles.Donor;
-
-        if (AppRoles.IsHospitalRole(role))
+        // Self-registration is limited to donors
+        if (!string.IsNullOrWhiteSpace(dto.Role) &&
+            !string.Equals(dto.Role.Trim(), AppRoles.Donor, StringComparison.OrdinalIgnoreCase))
         {
-            if (!dto.HospitalId.HasValue || dto.HospitalId.Value <= 0)
-            {
-                throw new InvalidOperationException($"HospitalId is required for '{role}' registration.");
-            }
-
-            var hospitalExists = await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId.Value, ct);
-            if (!hospitalExists)
-            {
-                throw new InvalidOperationException($"Hospital with ID '{dto.HospitalId.Value}' does not exist.");
-            }
+            throw new InvalidOperationException("Self-registration is limited to donors.");
         }
+
+        const string role = AppRoles.Donor;
 
         var user = new User
         {
@@ -79,7 +73,7 @@ public class AuthService(
             Latitude = dto.Latitude,
             Longitude = dto.Longitude,
             Role = role,
-            HospitalId = AppRoles.IsHospitalRole(role) ? dto.HospitalId : null
+            HospitalId = null
         };
 
         // Securely hash password using ASP.NET Core PasswordHasher
@@ -108,6 +102,11 @@ public class AuthService(
         if (result == PasswordVerificationResult.Failed)
         {
             throw new UnauthorizedAccessException("Invalid email or password.");
+        }
+
+        if (!user.IsActive)
+        {
+            throw new UnauthorizedAccessException("This account has been deactivated.");
         }
 
         // Rehash password if algorithm upgraded
@@ -153,25 +152,32 @@ public class AuthService(
         ArgumentNullException.ThrowIfNull(dto);
 
         var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var attemptsCacheKey = GetResetAttemptsCacheKey(normalizedEmail);
+        EnsureResetAttemptsNotExceeded(attemptsCacheKey);
+
         var users = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
         var user = users.FirstOrDefault();
 
         if (user is null)
         {
-            throw new InvalidOperationException($"No user account found with email '{dto.Email}'.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
 
         var normalizedCode = dto.ResetToken;
         if (string.IsNullOrWhiteSpace(user.PasswordResetToken) || user.PasswordResetToken != normalizedCode)
         {
-            throw new InvalidOperationException("Invalid password reset code.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
 
         if (!user.PasswordResetTokenExpiresAt.HasValue || DateTime.UtcNow > user.PasswordResetTokenExpiresAt.Value)
         {
-            throw new InvalidOperationException("Password reset code has expired. Please request a new one.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
 
+        memoryCache.Remove(attemptsCacheKey);
         return true;
     }
 
@@ -180,32 +186,61 @@ public class AuthService(
         ArgumentNullException.ThrowIfNull(dto);
 
         var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var attemptsCacheKey = GetResetAttemptsCacheKey(normalizedEmail);
+        EnsureResetAttemptsNotExceeded(attemptsCacheKey);
+
         var users = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
         var user = users.FirstOrDefault();
 
         if (user is null)
         {
-            throw new InvalidOperationException($"No user account found with email '{dto.Email}'.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
 
         var normalizedCode = dto.ResetToken;
         if (string.IsNullOrWhiteSpace(user.PasswordResetToken) || user.PasswordResetToken != normalizedCode)
         {
-            throw new InvalidOperationException("Invalid password reset code.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
 
         if (!user.PasswordResetTokenExpiresAt.HasValue || DateTime.UtcNow > user.PasswordResetTokenExpiresAt.Value)
         {
-            throw new InvalidOperationException("Password reset code has expired. Please request a new one.");
+            RecordFailedResetAttempt(attemptsCacheKey);
+            throw new InvalidOperationException("Invalid or expired password reset code.");
         }
+
+        memoryCache.Remove(attemptsCacheKey);
 
         user.PasswordHash = passwordHasher.HashPassword(user, dto.NewPassword);
         user.PasswordResetToken = null;
         user.PasswordResetTokenExpiresAt = null;
+        user.IsRefreshTokenRevoked = true;
+        user.RefreshToken = null;
+        user.RefreshTokenExpiryTime = null;
         user.UpdatedAt = DateTime.UtcNow;
 
         UserRepo.Update(user);
         await unitOfWork.CompleteAsync(ct);
+    }
+
+    private static string GetResetAttemptsCacheKey(string normalizedEmail) =>
+        $"pwd-reset-attempts:{normalizedEmail}";
+
+    private void EnsureResetAttemptsNotExceeded(string attemptsCacheKey)
+    {
+        if (memoryCache.TryGetValue<int>(attemptsCacheKey, out var failedAttempts) &&
+            failedAttempts >= MaxFailedResetAttempts)
+        {
+            throw new InvalidOperationException("Invalid or expired password reset code.");
+        }
+    }
+
+    private void RecordFailedResetAttempt(string attemptsCacheKey)
+    {
+        var currentAttempts = memoryCache.TryGetValue<int>(attemptsCacheKey, out var existing) ? existing : 0;
+        memoryCache.Set(attemptsCacheKey, currentAttempts + 1, ResetLockoutDuration);
     }
 
     public async Task<AuthResponseDto> RefreshTokenAsync(RefreshTokenRequestDto dto, string? ipAddress = null, CancellationToken ct = default)
@@ -265,9 +300,14 @@ public class AuthService(
         }
 
         var user = await UserRepo.GetByIdAsync(userId, ct);
-        if (user is null || !user.IsActive)
+        if (user is null)
         {
             throw new SecurityTokenException("User is inactive or no longer exists.");
+        }
+
+        if (!user.IsActive)
+        {
+            throw new UnauthorizedAccessException("This account has been deactivated.");
         }
 
         // Generate new Access Token + JTI

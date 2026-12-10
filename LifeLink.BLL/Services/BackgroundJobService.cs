@@ -1,3 +1,4 @@
+using LifeLink.Core.Common;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
@@ -163,5 +164,176 @@ public class BackgroundJobService(
 
         logger.LogInformation("BackgroundJob: Dispatched {Count} eligibility reminders to donors.", reminderCount);
         return reminderCount;
+    }
+
+    public async Task<int> NotifyPendingDonationVerificationsAsync(CancellationToken ct = default)
+    {
+        logger.LogInformation("BackgroundJob: Starting pending donation verification scan at {Time} UTC...", DateTime.UtcNow);
+
+        using var scope = serviceScopeFactory.CreateScope();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+        var donationRepo = unitOfWork.Repository<BloodDonation>();
+        var requestRepo = unitOfWork.Repository<DonationRequest>();
+        var userRepo = unitOfWork.Repository<User>();
+        var notificationRepo = unitOfWork.Repository<Notification>();
+
+        var cutoff = DateTime.UtcNow.AddHours(-24);
+        var pendingDonations = await donationRepo.FindAsync(
+            d => d.Status == "Pending" && d.DonationDate < cutoff && d.DonationRequestId.HasValue,
+            ct);
+
+        if (pendingDonations.Count == 0)
+        {
+            logger.LogInformation("BackgroundJob: Created 0 pending donation verification notifications.");
+            return 0;
+        }
+
+        var requestIds = pendingDonations
+            .Select(d => d.DonationRequestId!.Value)
+            .Distinct()
+            .ToHashSet();
+
+        var requests = (await requestRepo.FindAsync(r => requestIds.Contains(r.Id), ct))
+            .ToDictionary(r => r.Id);
+
+        var staffByHospital = (await userRepo.FindAsync(
+                u => u.IsActive &&
+                     u.HospitalId.HasValue &&
+                     (u.Role == AppRoles.Hospital || u.Role == AppRoles.HospitalAdmin),
+                ct))
+            .GroupBy(u => u.HospitalId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        const string titlePrefix = "Pending donation verification #";
+        var dedupCutoff = DateTime.UtcNow.AddDays(-7);
+        var existingNotifications = await notificationRepo.FindAsync(
+            n => n.Title.StartsWith(titlePrefix) && n.CreatedAt >= dedupCutoff,
+            ct);
+        var existingKeys = existingNotifications
+            .Select(n => (n.UserId, n.Title))
+            .ToHashSet();
+
+        var createdCount = 0;
+        var now = DateTime.UtcNow;
+
+        foreach (var donation in pendingDonations)
+        {
+            if (!requests.TryGetValue(donation.DonationRequestId!.Value, out var request) ||
+                !request.HospitalId.HasValue)
+            {
+                continue;
+            }
+
+            if (!staffByHospital.TryGetValue(request.HospitalId.Value, out var staffUsers))
+            {
+                continue;
+            }
+
+            var title = $"{titlePrefix}{donation.Id}";
+            var message = $"Donation #{donation.Id} ({donation.BloodType}, {donation.UnitsDonated} unit(s)) has been pending hospital verification since {donation.DonationDate:yyyy-MM-dd HH:mm} UTC.";
+
+            foreach (var staff in staffUsers)
+            {
+                if (!existingKeys.Add((staff.Id, title)))
+                {
+                    continue;
+                }
+
+                await notificationRepo.AddAsync(new Notification
+                {
+                    UserId = staff.Id,
+                    Title = title,
+                    Message = message,
+                    CreatedAt = now,
+                    IsRead = false
+                }, ct);
+
+                createdCount++;
+            }
+        }
+
+        if (createdCount > 0)
+        {
+            await unitOfWork.CompleteAsync(ct);
+        }
+
+        logger.LogInformation("BackgroundJob: Created {Count} pending donation verification notifications.", createdCount);
+        return createdCount;
+    }
+
+    public async Task<int> ExpireBloodBatchesAsync(CancellationToken ct = default)
+    {
+        logger.LogInformation("BackgroundJob: Starting daily blood batch expiry check at {Time} UTC...", DateTime.UtcNow);
+
+        using var scope = serviceScopeFactory.CreateScope();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var inventoryService = scope.ServiceProvider.GetRequiredService<IBloodInventoryService>();
+        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+
+        var batchRepo = unitOfWork.Repository<BloodBatch>();
+        var userRepo = unitOfWork.Repository<User>();
+
+        var now = DateTime.UtcNow;
+        var expiredBatches = await batchRepo.FindAsync(
+            b => !b.IsExpired && b.ExpiresAtUtc <= now,
+            ct);
+
+        if (expiredBatches.Count == 0)
+        {
+            logger.LogInformation("BackgroundJob: No blood batches expired.");
+            return 0;
+        }
+
+        foreach (var batch in expiredBatches)
+        {
+            batch.IsExpired = true;
+            batchRepo.Update(batch);
+        }
+
+        await unitOfWork.CompleteAsync(ct);
+
+        var affectedPairs = expiredBatches
+            .Select(b => (b.HospitalId, b.BloodType))
+            .Distinct()
+            .ToList();
+
+        foreach (var (hospitalId, bloodType) in affectedPairs)
+        {
+            await inventoryService.RecalculateAvailableAsync(hospitalId, bloodType, ct);
+        }
+
+        var batchesByHospital = expiredBatches.GroupBy(b => b.HospitalId);
+        foreach (var hospitalGroup in batchesByHospital)
+        {
+            try
+            {
+                var hospitalId = hospitalGroup.Key;
+                var totalExpiredUnits = hospitalGroup.Sum(b => b.Units);
+                var bloodTypesSummary = string.Join(", ", hospitalGroup.Select(b => b.BloodType).Distinct());
+
+                var staffUsers = await userRepo.FindAsync(
+                    u => u.IsActive &&
+                         u.HospitalId == hospitalId &&
+                         (u.Role == AppRoles.Hospital || u.Role == AppRoles.HospitalAdmin),
+                    ct);
+
+                foreach (var staff in staffUsers)
+                {
+                    await notificationService.SendNotificationToUserAsync(
+                        staff.Id,
+                        "Expired Blood Batches Alert",
+                        $"{hospitalGroup.Count()} blood batch(es) ({totalExpiredUnits} unit(s), types: {bloodTypesSummary}) have expired and been removed from available inventory.",
+                        ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "BackgroundJob: Failed to send batch expiry notification for hospital {HospitalId}.", hospitalGroup.Key);
+            }
+        }
+
+        logger.LogInformation("BackgroundJob: Marked {Count} blood batches as expired.", expiredBatches.Count);
+        return expiredBatches.Count;
     }
 }

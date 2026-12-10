@@ -56,4 +56,31 @@ public interface IBloodInventoryService
     /// Initializes missing standard 8 blood types with 0 units for a hospital.
     /// </summary>
     Task<HospitalInventorySummaryDto> InitializeHospitalInventoryAsync(int hospitalId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Adds a blood batch with collection and expiration dates (defaulting to collectedAtUtc + 35 days).
+    /// </summary>
+    Task<BloodBatchDto> AddBatchAsync(
+        int hospitalId,
+        string bloodType,
+        int units,
+        DateTime? collectedAtUtc = null,
+        DateTime? expiresAtUtc = null,
+        string? notes = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Retrieves non-expired batches for a hospital expiring within the specified number of days.
+    /// </summary>
+    Task<IReadOnlyList<BloodBatchDto>> GetExpiringSoonAsync(int hospitalId, int days = 7, CancellationToken ct = default);
+
+    /// <summary>
+    /// Recalculates BloodInventory.UnitsAvailable from non-expired batches for a hospital and blood type.
+    /// </summary>
+    Task<int> RecalculateAvailableAsync(int hospitalId, string bloodType, CancellationToken ct = default);
+
+    /// <summary>
+    /// Best-effort credits a hospital's blood inventory from a verified donation.
+    /// </summary>
+    Task TryCreditVerifiedDonationAsync(int hospitalId, string bloodType, int unitsDonated, int donationId, CancellationToken ct = default);
 }

@@ -14,7 +14,6 @@ public class Hospital : BaseEntity
 
     // Navigation properties
     public ICollection<BloodInventory> BloodInventories { get; set; } = [];
-    public ICollection<BloodStock> BloodStocks { get; set; } = [];
     public ICollection<BloodRequest> BloodRequests { get; set; } = [];
     public ICollection<User> StaffUsers { get; set; } = [];
     public ICollection<BloodDonation> VerifiedDonations { get; set; } = [];

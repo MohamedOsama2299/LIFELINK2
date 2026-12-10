@@ -47,6 +47,9 @@ namespace LifeLink.DAL.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<int?>("DonorUserId")
+                        .HasColumnType("int");
+
                     b.Property<int>("HospitalId")
                         .HasColumnType("int");
 
@@ -73,9 +76,61 @@ namespace LifeLink.DAL.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DonorUserId");
+
                     b.HasIndex("HospitalId", "SlotStartUtc");
 
                     b.ToTable("AppointmentSlots");
+                });
+
+            modelBuilder.Entity("LifeLink.Core.Entities.BloodBatch", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BloodType")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<DateTime>("CollectedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("HospitalId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsExpired")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Units")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HospitalId", "BloodType", "ExpiresAtUtc");
+
+                    b.ToTable("BloodBatches");
                 });
 
             modelBuilder.Entity("LifeLink.Core.Entities.BloodDonation", b =>
@@ -85,6 +140,9 @@ namespace LifeLink.DAL.Migrations
                         .HasColumnType("int");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AppointmentSlotId")
+                        .HasColumnType("int");
 
                     b.Property<string>("BloodType")
                         .IsRequired()
@@ -132,9 +190,13 @@ namespace LifeLink.DAL.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AppointmentSlotId");
+
                     b.HasIndex("DonationRequestId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasFilter("[Status] = 'Pending'");
 
                     b.HasIndex("VerifiedByHospitalId");
 
@@ -305,47 +367,6 @@ namespace LifeLink.DAL.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("BloodRequests");
-                });
-
-            modelBuilder.Entity("LifeLink.Core.Entities.BloodStock", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
-
-                    b.Property<string>("BloodType")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("datetime2");
-
-                    b.Property<DateTime?>("DeletedAt")
-                        .HasColumnType("datetime2");
-
-                    b.Property<int>("HospitalId")
-                        .HasColumnType("int");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("bit");
-
-                    b.Property<DateTime>("LastUpdatedAt")
-                        .HasColumnType("datetime2");
-
-                    b.Property<int>("QuantityUnits")
-                        .HasColumnType("int");
-
-                    b.Property<DateTime?>("UpdatedAt")
-                        .HasColumnType("datetime2");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("HospitalId", "BloodType");
-
-                    b.ToTable("BloodStocks");
                 });
 
             modelBuilder.Entity("LifeLink.Core.Entities.DonationRequest", b =>
@@ -714,10 +735,28 @@ namespace LifeLink.DAL.Migrations
 
             modelBuilder.Entity("LifeLink.Core.Entities.AppointmentSlot", b =>
                 {
+                    b.HasOne("LifeLink.Core.Entities.User", "DonorUser")
+                        .WithMany()
+                        .HasForeignKey("DonorUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("LifeLink.Core.Entities.Hospital", "Hospital")
                         .WithMany()
                         .HasForeignKey("HospitalId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DonorUser");
+
+                    b.Navigation("Hospital");
+                });
+
+            modelBuilder.Entity("LifeLink.Core.Entities.BloodBatch", b =>
+                {
+                    b.HasOne("LifeLink.Core.Entities.Hospital", "Hospital")
+                        .WithMany()
+                        .HasForeignKey("HospitalId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("Hospital");
@@ -725,6 +764,11 @@ namespace LifeLink.DAL.Migrations
 
             modelBuilder.Entity("LifeLink.Core.Entities.BloodDonation", b =>
                 {
+                    b.HasOne("LifeLink.Core.Entities.AppointmentSlot", "AppointmentSlot")
+                        .WithMany()
+                        .HasForeignKey("AppointmentSlotId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("LifeLink.Core.Entities.DonationRequest", "DonationRequest")
                         .WithMany("Donations")
                         .HasForeignKey("DonationRequestId")
@@ -740,6 +784,8 @@ namespace LifeLink.DAL.Migrations
                         .WithMany("VerifiedDonations")
                         .HasForeignKey("VerifiedByHospitalId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("AppointmentSlot");
 
                     b.Navigation("DonationRequest");
 
@@ -793,17 +839,6 @@ namespace LifeLink.DAL.Migrations
                     b.Navigation("Hospital");
 
                     b.Navigation("User");
-                });
-
-            modelBuilder.Entity("LifeLink.Core.Entities.BloodStock", b =>
-                {
-                    b.HasOne("LifeLink.Core.Entities.Hospital", "Hospital")
-                        .WithMany("BloodStocks")
-                        .HasForeignKey("HospitalId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Hospital");
                 });
 
             modelBuilder.Entity("LifeLink.Core.Entities.DonationRequest", b =>
@@ -866,8 +901,6 @@ namespace LifeLink.DAL.Migrations
                     b.Navigation("BloodInventories");
 
                     b.Navigation("BloodRequests");
-
-                    b.Navigation("BloodStocks");
 
                     b.Navigation("StaffUsers");
 

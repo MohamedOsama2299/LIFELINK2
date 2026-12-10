@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using LifeLink.Core.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
@@ -37,8 +38,8 @@ public class NotificationHub : Hub
         // 2. Restrict Hospital groups (e.g., "hospital_12", "hospitals")
         if (normalizedGroupName.StartsWith("hospital"))
         {
-            var isHospitalUser = user.IsInRole("Hospital");
-            var isAdmin = user.IsInRole("Admin");
+            var isHospitalUser = user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin);
+            var isAdmin = user.IsInRole(AppRoles.Admin);
 
             if (!isHospitalUser && !isAdmin)
             {

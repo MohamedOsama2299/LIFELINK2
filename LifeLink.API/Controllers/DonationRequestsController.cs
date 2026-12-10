@@ -1,4 +1,5 @@
 using LifeLink.API.Extensions;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -117,6 +118,11 @@ public class DonationRequestsController(
     {
         var request = await RequestRepo.GetByIdAsync(id, ct);
         if (request is null)
+        {
+            return NotFound(new { message = $"Donation request with ID {id} was not found." });
+        }
+
+        if (request.IsExchange && !User.IsAdmin() && !User.IsHospitalStaff() && request.UserId != User.GetUserId())
         {
             return NotFound(new { message = $"Donation request with ID {id} was not found." });
         }
@@ -348,7 +354,7 @@ public class DonationRequestsController(
     [HttpPost("requests/{requestId:int}/cancel")]
     [HttpPost("{requestId:int}/staff-cancel")]
     [HttpPost("/api/requests/{requestId:int}/cancel")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [ProducesResponseType(typeof(CancelRequestResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -1043,7 +1049,7 @@ public class DonationRequestsController(
     [HttpPost("requests/{requestId:int}/complete")]
     [HttpPost("{requestId:int}/complete")]
     [HttpPost("/api/requests/{requestId:int}/complete")]
-    [Authorize(Roles = "Hospital,Admin")]
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [ProducesResponseType(typeof(CompleteDonationResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

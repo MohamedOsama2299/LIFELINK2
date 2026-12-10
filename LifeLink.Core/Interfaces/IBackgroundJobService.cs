@@ -16,4 +16,16 @@ public interface IBackgroundJobService
     /// since their last donation, informing them they can donate again.
     /// </summary>
     Task<int> SendDonorEligibilityRemindersAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// 6-hourly job: Notifies active hospital staff about pending blood donations
+    /// whose donation date is older than 24 hours without hospital verification.
+    /// </summary>
+    Task<int> NotifyPendingDonationVerificationsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Daily job: Marks expired blood batches, recalculates hospital inventory,
+    /// and notifies active hospital staff.
+    /// </summary>
+    Task<int> ExpireBloodBatchesAsync(CancellationToken ct = default);
 }

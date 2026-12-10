@@ -1,7 +1,9 @@
+using LifeLink.API.Extensions;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LifeLink.API.Controllers;
@@ -9,7 +11,7 @@ namespace LifeLink.API.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
-public class UsersController(IUnitOfWork unitOfWork, ILocationService locationService) : ControllerBase
+public class UsersController(IUnitOfWork unitOfWork, ILocationService locationService, IPasswordHasher<User> passwordHasher) : ControllerBase
 {
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
 
@@ -95,6 +97,28 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
         [FromQuery] double maxDistanceKm = 15.0,
         CancellationToken ct = default)
     {
+        if (!User.IsAdmin() && !User.IsHospitalStaff())
+        {
+            var callerId = User.GetUserId();
+            if (!callerId.HasValue)
+            {
+                return Forbid();
+            }
+
+            var activeRequests = await unitOfWork.Repository<DonationRequest>().FindAsync(
+                r => r.UserId == callerId.Value &&
+                     !r.IsCancelled &&
+                     !r.IsFulfilled &&
+                     r.Status != "Cancelled" &&
+                     r.Status != "Fulfilled",
+                ct);
+
+            if (!activeRequests.Any())
+            {
+                return Forbid();
+            }
+        }
+
         // Fetch donors with recorded coordinates and optional blood type match
         var donors = await UserRepo.FindAsync(
             u => u.Latitude.HasValue && u.Longitude.HasValue &&
@@ -137,11 +161,15 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
     [HttpPost]
     public async Task<ActionResult<UserResponseDto>> Create([FromBody] CreateUserDto dto, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(dto.PasswordHash))
+        {
+            return BadRequest(new { message = "Password is required." });
+        }
+
         var user = new User
         {
             FullName = dto.FullName,
             Email = dto.Email,
-            PasswordHash = dto.PasswordHash,
             PhoneNumber = dto.PhoneNumber,
             BloodType = dto.BloodType,
             DateOfBirth = dto.DateOfBirth,
@@ -154,6 +182,8 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             Gender = dto.Gender,
             NationalId = dto.NationalId?.Trim() ?? string.Empty
         };
+
+        user.PasswordHash = passwordHasher.HashPassword(user, dto.PasswordHash);
 
         await UserRepo.AddAsync(user, ct);
         await unitOfWork.CompleteAsync(ct);

@@ -87,8 +87,15 @@ public class AiAgentService(
     // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <inheritdoc />
+    public Task<BookAppointmentResultDto> BookAppointmentAsync(
+        BookAppointmentDto dto,
+        CancellationToken ct = default) =>
+        BookAppointmentAsync(dto, callerUserId: null, ct);
+
+    /// <inheritdoc />
     public async Task<BookAppointmentResultDto> BookAppointmentAsync(
         BookAppointmentDto dto,
+        int? callerUserId,
         CancellationToken ct = default)
     {
         var hospitalRepo = unitOfWork.Repository<Hospital>();
@@ -128,6 +135,7 @@ public class AiAgentService(
 
             // Commit the booking
             slot.IsBooked     = true;
+            slot.DonorUserId  = callerUserId;
             slot.DonorName    = dto.DonorName.Trim();
             slot.DonorPhone   = dto.DonorPhone.Trim();
             slot.BookedAtUtc  = DateTime.UtcNow;

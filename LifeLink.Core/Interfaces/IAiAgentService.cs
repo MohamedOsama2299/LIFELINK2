@@ -26,6 +26,11 @@ public interface IAiAgentService
         BookAppointmentDto dto,
         CancellationToken ct = default);
 
+    Task<BookAppointmentResultDto> BookAppointmentAsync(
+        BookAppointmentDto dto,
+        int? callerUserId,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Queries active <see cref="Core.Entities.BloodInventory"/> records for hospitals
     /// near the caller's location that carry the required blood type and volume.
