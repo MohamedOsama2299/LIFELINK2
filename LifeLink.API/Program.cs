@@ -4,6 +4,7 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Hangfire;
 using Hangfire.SqlServer;
+using LifeLink.API.Extensions;
 using LifeLink.API.Filters;
 using LifeLink.API.Middleware;
 using LifeLink.BLL.Hubs;
@@ -162,6 +163,18 @@ builder.Services.AddRateLimiter(limiterOptions =>
                 QueueLimit = 0
             }));
 
+    limiterOptions.AddPolicy("ai-chat-limiter", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.User.GetUserId()?.ToString()
+                          ?? httpContext.Connection.RemoteIpAddress?.ToString()
+                          ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                Window = TimeSpan.FromMinutes(1),
+                PermitLimit = 20,
+                QueueLimit = 0
+            }));
+
     // Return 429 with a JSON body instead of the default plain-text response
     limiterOptions.OnRejected = async (context, cancellationToken) =>
     {
@@ -203,6 +216,23 @@ builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IBackgroundJobService, BackgroundJobService>();
 builder.Services.AddScoped<IEligibilityService, EligibilityService>();
 builder.Services.AddScoped<IAiAgentService, AiAgentService>();
+builder.Services.AddHttpClient<IChatCompletionService, OpenAiChatCompletionService>();
+builder.Services.AddScoped<IAiChatService, AiChatService>();
+
+// ───── AI Chat Settings ─────
+builder.Services.Configure<AiSettings>(options =>
+{
+    builder.Configuration.GetSection(AiSettings.SectionName).Bind(options);
+
+    var envKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY")
+              ?? builder.Configuration["OPENAI_API_KEY"]
+              ?? builder.Configuration["AiSettings:ApiKey"];
+
+    if (!string.IsNullOrWhiteSpace(envKey))
+    {
+        options.ApiKey = envKey;
+    }
+});
 
 
 // ───── Email & Notification Services ─────

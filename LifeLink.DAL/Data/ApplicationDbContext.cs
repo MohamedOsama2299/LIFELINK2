@@ -22,6 +22,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<BloodExchangeTransaction> BloodExchangeTransactions => Set<BloodExchangeTransaction>();
     public DbSet<AppointmentSlot> AppointmentSlots => Set<AppointmentSlot>();
+    public DbSet<AiConversation> AiConversations => Set<AiConversation>();
+    public DbSet<AiMessage> AiMessages => Set<AiMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -44,6 +46,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<AppointmentSlot>().HasQueryFilter(s => !s.IsDeleted);
         modelBuilder.Entity<Notification>().HasQueryFilter(n => !n.IsDeleted);
         modelBuilder.Entity<RefreshToken>().HasQueryFilter(rt => !rt.IsDeleted);
+        modelBuilder.Entity<AiConversation>().HasQueryFilter(c => !c.IsDeleted);
+        modelBuilder.Entity<AiMessage>().HasQueryFilter(m => !m.IsDeleted);
 
         // ───── Geolocation Precision Configuration (Google Maps standard) ─────
         // Precision (9, 6) allows up to ±999.999999, providing ~10cm accuracy for coordinates.
@@ -214,6 +218,38 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .WithMany()
                   .HasForeignKey(s => s.DonorUserId)
                   .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // ───── AiConversation & AiMessage ───────────────────────────────────────────
+        modelBuilder.Entity<AiConversation>(entity =>
+        {
+            entity.Property(c => c.Title)
+                  .HasMaxLength(100);
+
+            entity.HasIndex(c => c.UserId);
+
+            entity.HasOne(c => c.User)
+                  .WithMany()
+                  .HasForeignKey(c => c.UserId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AiMessage>(entity =>
+        {
+            entity.Property(m => m.Role)
+                  .IsRequired()
+                  .HasMaxLength(20);
+
+            entity.Property(m => m.Content)
+                  .IsRequired()
+                  .HasMaxLength(8000);
+
+            entity.HasIndex(m => new { m.ConversationId, m.CreatedAt });
+
+            entity.HasOne(m => m.Conversation)
+                  .WithMany(c => c.Messages)
+                  .HasForeignKey(m => m.ConversationId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
     }
 
