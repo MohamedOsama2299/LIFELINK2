@@ -299,7 +299,9 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             request.Longitude,
             request.CreatedAt,
             request.ExpiresAt,
-            request.Status
+            request.Status,
+            request.UnitsNeeded,
+            request.Notes
         );
 
         return Ok(response);

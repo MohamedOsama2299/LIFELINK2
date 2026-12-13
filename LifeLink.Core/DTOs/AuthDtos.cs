@@ -4,9 +4,9 @@ using LifeLink.Core.Enums;
 namespace LifeLink.Core.DTOs;
 
 /// <summary>
-/// Data Transfer Object for user registration.
+/// Data Transfer Object for donor self-registration.
 /// </summary>
-public record RegisterDto(
+public record RegisterDonorDto(
     [Required]
     [StringLength(100, MinimumLength = 2)]
     string FullName,
@@ -38,8 +38,28 @@ public record RegisterDto(
 
     decimal? Latitude = null,
     decimal? Longitude = null,
-    string? Role = "Donor",
     int? HospitalId = null
+);
+
+/// <summary>
+/// Data Transfer Object for hospital staff registration.
+/// </summary>
+public record RegisterHospitalDto(
+    [Required]
+    [StringLength(100, MinimumLength = 2)]
+    string FullName,
+
+    [Required]
+    [EmailAddress]
+    string Email,
+
+    [Required]
+    [StringLength(100, MinimumLength = 6)]
+    string Password,
+
+    [Required]
+    [Range(1, int.MaxValue, ErrorMessage = "HospitalId must be a valid positive hospital ID.")]
+    int HospitalId
 );
 
 /// <summary>

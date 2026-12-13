@@ -64,13 +64,23 @@ public class DonationRequestsController(
             }
         }
 
+        if (!UrgencyLevels.TryNormalize(dto.UrgencyLevel, out var normalizedUrgency))
+        {
+            return BadRequest(new
+            {
+                message = $"Invalid urgency level '{dto.UrgencyLevel}'. Accepted values are: {string.Join(", ", UrgencyLevels.AcceptedInputs)}."
+            });
+        }
+
         var request = new DonationRequest
         {
             UserId    = currentUserId.Value,
             PatientName = dto.PatientName,
             BloodType   = dto.BloodTypeRequired,
             HospitalId  = targetHospitalId,
-            UrgencyLevel = dto.UrgencyLevel,
+            UrgencyLevel = normalizedUrgency,
+            UnitsNeeded = dto.UnitsNeeded,
+            Notes       = dto.Notes,
             Latitude    = dto.Latitude,
             Longitude   = dto.Longitude,
             IsExchange  = dto.IsExchange,   // ← new field
@@ -108,6 +118,25 @@ public class DonationRequestsController(
             ct);
 
         return Ok(requests.Select(MapToResponseDto));
+    }
+
+    /// <summary>
+    /// Retrieves all donation requests belonging to the authenticated user, newest first,
+    /// including fulfilled, cancelled, and expired requests.
+    /// </summary>
+    [HttpGet("mine")]
+    public async Task<ActionResult<IEnumerable<DonationRequestResponseDto>>> GetMine(CancellationToken ct)
+    {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var requests = await RequestRepo.FindAsync(dr => dr.UserId == currentUserId.Value, ct);
+        return Ok(requests
+            .OrderByDescending(dr => dr.CreatedAt)
+            .Select(MapToResponseDto));
     }
 
     /// <summary>
@@ -948,7 +977,9 @@ public class DonationRequestsController(
             dr.Longitude,
             dr.CreatedAt,
             dr.ExpiresAt,
-            dr.Status
+            dr.Status,
+            dr.UnitsNeeded,
+            dr.Notes
         );
 
     // ── Notification broadcast ───────────────────────────────────────────────────────

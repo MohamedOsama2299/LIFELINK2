@@ -14,15 +14,15 @@ namespace LifeLink.API.Controllers;
 public class AuthController(IAuthService authService) : ControllerBase
 {
     /// <summary>
-    /// Registers a new user account and returns a JWT authentication token.
+    /// Registers a new donor account and returns a JWT authentication token.
     /// </summary>
-    /// <param name="dto">User registration payload.</param>
+    /// <param name="dto">Donor registration payload.</param>
     /// <param name="ct">Cancellation token.</param>
-    [HttpPost("register")]
+    [HttpPost("register-donor")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<AuthResponseDto>> Register(
-        [FromBody] RegisterDto dto,
+    public async Task<ActionResult<AuthResponseDto>> RegisterDonor(
+        [FromBody] RegisterDonorDto dto,
         CancellationToken ct)
     {
         if (!ModelState.IsValid)
@@ -32,7 +32,39 @@ public class AuthController(IAuthService authService) : ControllerBase
 
         try
         {
-            var response = await authService.RegisterAsync(dto, ct);
+            var response = await authService.RegisterDonorAsync(dto, ct);
+            return Ok(response);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Registers a new hospital staff account and returns a JWT authentication token.
+    /// </summary>
+    /// <param name="dto">Hospital registration payload.</param>
+    /// <param name="ct">Cancellation token.</param>
+    [HttpPost("register-hospital")]
+    [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<AuthResponseDto>> RegisterHospital(
+        [FromBody] RegisterHospitalDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var response = await authService.RegisterHospitalAsync(dto, ct);
             return Ok(response);
         }
         catch (InvalidOperationException ex)

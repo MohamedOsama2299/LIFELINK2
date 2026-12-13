@@ -8,9 +8,14 @@ namespace LifeLink.Core.Interfaces;
 public interface IAuthService
 {
     /// <summary>
-    /// Registers a new user, hashes their password, persists to the database, and generates a JWT.
+    /// Registers a new donor account, hashes their password, persists to the database, and generates a JWT.
     /// </summary>
-    Task<AuthResponseDto> RegisterAsync(RegisterDto dto, CancellationToken ct = default);
+    Task<AuthResponseDto> RegisterDonorAsync(RegisterDonorDto dto, CancellationToken ct = default);
+
+    /// <summary>
+    /// Registers a new hospital staff (HospitalAdmin) account linked to an existing hospital and generates a JWT.
+    /// </summary>
+    Task<AuthResponseDto> RegisterHospitalAsync(RegisterHospitalDto dto, CancellationToken ct = default);
 
     /// <summary>
     /// Validates user credentials and returns a new JWT on successful authentication.

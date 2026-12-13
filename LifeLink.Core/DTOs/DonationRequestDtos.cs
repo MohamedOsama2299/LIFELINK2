@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace LifeLink.Core.DTOs;
 
 /// <summary>
@@ -13,7 +15,9 @@ public record CreateDonationRequestDto(
     decimal Longitude,
     int? HospitalId = null,
     bool IsExchange = false,
-    DateTime? ExpiresAt = null
+    DateTime? ExpiresAt = null,
+    [Range(1, 10)] int UnitsNeeded = 1,
+    [StringLength(500)] string? Notes = null
 );
 
 /// <summary>
@@ -33,7 +37,9 @@ public record DonationRequestResponseDto(
     decimal Longitude,
     DateTime CreatedAt,
     DateTime? ExpiresAt = null,
-    string Status = "Pending"
+    string Status = "Pending",
+    int UnitsNeeded = 1,
+    string? Notes = null
 );
 
 /// <summary>

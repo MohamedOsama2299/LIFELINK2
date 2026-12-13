@@ -30,18 +30,17 @@ public class AuthService(
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
     private IGenericRepository<RefreshToken> RefreshTokenRepo => unitOfWork.Repository<RefreshToken>();
 
-    public async Task<AuthResponseDto> RegisterAsync(RegisterDto dto, CancellationToken ct = default)
+    public async Task<AuthResponseDto> RegisterDonorAsync(RegisterDonorDto dto, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        // Check if a user with the same email already exists
-        var existingUsers = await UserRepo.FindAsync(u => u.Email == dto.Email, ct);
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var existingUsers = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
         if (existingUsers.Any())
         {
             throw new InvalidOperationException($"A user with email '{dto.Email}' already exists.");
         }
 
-        // Check if a user with the same National ID already exists
         var normalizedNationalId = dto.NationalId?.Trim() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(normalizedNationalId))
         {
@@ -52,19 +51,10 @@ public class AuthService(
             }
         }
 
-        // Self-registration is limited to donors
-        if (!string.IsNullOrWhiteSpace(dto.Role) &&
-            !string.Equals(dto.Role.Trim(), AppRoles.Donor, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("Self-registration is limited to donors.");
-        }
-
-        const string role = AppRoles.Donor;
-
         var user = new User
         {
             FullName = dto.FullName.Trim(),
-            Email = dto.Email.Trim().ToLowerInvariant(),
+            Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber.Trim(),
             BloodType = dto.BloodType.Trim().ToUpperInvariant(),
             Gender = dto.Gender,
@@ -72,11 +62,43 @@ public class AuthService(
             DateOfBirth = dto.DateOfBirth,
             Latitude = dto.Latitude,
             Longitude = dto.Longitude,
-            Role = role,
+            Role = AppRoles.Donor,
             HospitalId = null
         };
 
-        // Securely hash password using ASP.NET Core PasswordHasher
+        user.PasswordHash = passwordHasher.HashPassword(user, dto.Password);
+
+        await UserRepo.AddAsync(user, ct);
+        await unitOfWork.CompleteAsync(ct);
+
+        return await BuildAuthResponseAsync(user, null, ct);
+    }
+
+    public async Task<AuthResponseDto> RegisterHospitalAsync(RegisterHospitalDto dto, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var existingUsers = await UserRepo.FindAsync(u => u.Email == normalizedEmail, ct);
+        if (existingUsers.Any())
+        {
+            throw new InvalidOperationException($"A user with email '{dto.Email}' already exists.");
+        }
+
+        var hospitalExists = await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId, ct);
+        if (!hospitalExists)
+        {
+            throw new InvalidOperationException($"Hospital with ID '{dto.HospitalId}' does not exist.");
+        }
+
+        var user = new User
+        {
+            FullName = dto.FullName.Trim(),
+            Email = normalizedEmail,
+            Role = AppRoles.HospitalAdmin,
+            HospitalId = dto.HospitalId
+        };
+
         user.PasswordHash = passwordHasher.HashPassword(user, dto.Password);
 
         await UserRepo.AddAsync(user, ct);
