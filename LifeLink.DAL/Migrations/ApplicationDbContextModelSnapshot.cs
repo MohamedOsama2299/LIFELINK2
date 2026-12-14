@@ -201,6 +201,12 @@ namespace LifeLink.DAL.Migrations
                     b.Property<string>("Notes")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
                     b.Property<int>("Units")
                         .HasColumnType("int");
 
@@ -250,9 +256,18 @@ namespace LifeLink.DAL.Migrations
                     b.Property<string>("Notes")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("TargetHospitalId")
+                        .HasColumnType("int");
 
                     b.Property<int>("UnitsDonated")
                         .HasColumnType("int");
@@ -271,13 +286,19 @@ namespace LifeLink.DAL.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AppointmentSlotId");
+                    b.HasIndex("AppointmentSlotId")
+                        .IsUnique()
+                        .HasFilter("[AppointmentSlotId] IS NOT NULL AND [IsDeleted] = 0");
 
-                    b.HasIndex("DonationRequestId");
+                    b.HasIndex("DonationRequestId")
+                        .IsUnique()
+                        .HasFilter("[DonationRequestId] IS NOT NULL AND [Status] IN ('Pending', 'Scheduled', 'In-Transit', 'Active') AND [IsDeleted] = 0");
+
+                    b.HasIndex("TargetHospitalId");
 
                     b.HasIndex("UserId")
                         .IsUnique()
-                        .HasFilter("[Status] = 'Pending'");
+                        .HasFilter("[Status] IN ('Pending', 'Scheduled', 'In-Transit', 'Active') AND [IsDeleted] = 0");
 
                     b.HasIndex("VerifiedByHospitalId");
 
@@ -361,7 +382,7 @@ namespace LifeLink.DAL.Migrations
 
                     b.Property<string>("BloodType")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("nvarchar(450)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
@@ -392,7 +413,9 @@ namespace LifeLink.DAL.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("HospitalId");
+                    b.HasIndex("HospitalId", "BloodType")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
 
                     b.ToTable("BloodInventories");
                 });
@@ -516,6 +539,12 @@ namespace LifeLink.DAL.Migrations
                     b.Property<string>("PatientName")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -725,7 +754,7 @@ namespace LifeLink.DAL.Migrations
 
                     b.Property<string>("Email")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("nvarchar(450)");
 
                     b.Property<string>("FullName")
                         .IsRequired()
@@ -768,7 +797,6 @@ namespace LifeLink.DAL.Migrations
                         .HasColumnType("nvarchar(2000)");
 
                     b.Property<string>("NationalId")
-                        .IsRequired()
                         .HasMaxLength(14)
                         .HasColumnType("nvarchar(14)");
 
@@ -801,15 +829,25 @@ namespace LifeLink.DAL.Migrations
                         .HasColumnType("nvarchar(50)")
                         .HasDefaultValue("Donor");
 
+                    b.Property<int>("TokenVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("datetime2");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Email")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
+
                     b.HasIndex("HospitalId");
 
                     b.HasIndex("NationalId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[NationalId] IS NOT NULL AND [IsDeleted] = 0");
 
                     b.ToTable("Users");
                 });
@@ -877,6 +915,11 @@ namespace LifeLink.DAL.Migrations
                         .HasForeignKey("DonationRequestId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("LifeLink.Core.Entities.Hospital", "TargetHospital")
+                        .WithMany()
+                        .HasForeignKey("TargetHospitalId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("LifeLink.Core.Entities.User", "User")
                         .WithMany("BloodDonations")
                         .HasForeignKey("UserId")
@@ -891,6 +934,8 @@ namespace LifeLink.DAL.Migrations
                     b.Navigation("AppointmentSlot");
 
                     b.Navigation("DonationRequest");
+
+                    b.Navigation("TargetHospital");
 
                     b.Navigation("User");
 

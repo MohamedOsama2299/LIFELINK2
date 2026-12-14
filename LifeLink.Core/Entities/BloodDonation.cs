@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace LifeLink.Core.Entities;
 
 /// <summary>
@@ -28,4 +30,11 @@ public class BloodDonation : BaseEntity
     // Optional foreign key to the associated AppointmentSlot
     public int? AppointmentSlotId { get; set; }
     public AppointmentSlot? AppointmentSlot { get; set; }
+
+    // Optional target hospital for standalone/general donations awaiting verification
+    public int? TargetHospitalId { get; set; }
+    public Hospital? TargetHospital { get; set; }
+
+    [Timestamp]
+    public byte[] RowVersion { get; set; } = [];
 }

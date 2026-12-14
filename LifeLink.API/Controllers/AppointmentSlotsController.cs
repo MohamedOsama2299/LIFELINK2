@@ -1,10 +1,12 @@
-﻿using LifeLink.API.Extensions;
+using System.Data;
+using LifeLink.API.Extensions;
 using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace LifeLink.API.Controllers;
 
@@ -13,7 +15,8 @@ namespace LifeLink.API.Controllers;
 [Route("api/appointmentslots")]
 public class AppointmentSlotsController(
     IUnitOfWork unitOfWork,
-    IBloodInventoryService bloodInventoryService) : ControllerBase
+    IBloodInventoryService bloodInventoryService,
+    IEligibilityService eligibilityService) : ControllerBase
 {
     private IGenericRepository<AppointmentSlot> SlotRepo => unitOfWork.Repository<AppointmentSlot>();
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
@@ -68,12 +71,26 @@ public class AppointmentSlotsController(
             return NotFound(new { message = $"Hospital with ID {hospitalId} was not found." });
         }
 
+        var now = DateTime.UtcNow;
+        var existingSlots = await SlotRepo.FindAsync(s => s.HospitalId == hospitalId, ct);
         var created = new List<AppointmentSlot>();
         foreach (var item in dto.Slots)
         {
+            if (item.SlotStartUtc <= now)
+            {
+                return BadRequest(new { message = "SlotStartUtc must be in the future." });
+            }
+
             if (item.SlotEndUtc <= item.SlotStartUtc)
             {
                 return BadRequest(new { message = "SlotEndUtc must be greater than SlotStartUtc." });
+            }
+
+            var overlapsExisting = existingSlots.Any(s => item.SlotStartUtc < s.SlotEndUtc && item.SlotEndUtc > s.SlotStartUtc)
+                                || created.Any(s => item.SlotStartUtc < s.SlotEndUtc && item.SlotEndUtc > s.SlotStartUtc);
+            if (overlapsExisting)
+            {
+                return Conflict(new { message = "One or more slots overlap with an existing appointment slot." });
             }
 
             var slot = new AppointmentSlot
@@ -109,6 +126,11 @@ public class AppointmentSlotsController(
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        if (dto.SlotStartUtc <= DateTime.UtcNow)
+        {
+            return BadRequest(new { message = "SlotStartUtc must be in the future." });
+        }
+
         if (dto.SlotEndUtc <= dto.SlotStartUtc)
         {
             return BadRequest(new { message = "SlotEndUtc must be greater than SlotStartUtc." });
@@ -128,6 +150,12 @@ public class AppointmentSlotsController(
         if (slot.IsBooked)
         {
             return BadRequest(new { message = "Cannot edit an already booked appointment slot." });
+        }
+
+        var siblingSlots = await SlotRepo.FindAsync(s => s.HospitalId == slot.HospitalId && s.Id != id, ct);
+        if (siblingSlots.Any(s => dto.SlotStartUtc < s.SlotEndUtc && dto.SlotEndUtc > s.SlotStartUtc))
+        {
+            return Conflict(new { message = "Updated slot time overlaps with an existing appointment slot." });
         }
 
         slot.SlotStartUtc = dto.SlotStartUtc;
@@ -243,7 +271,18 @@ public class AppointmentSlotsController(
             return Unauthorized(new { message = $"User with ID {currentUserId.Value} does not exist." });
         }
 
-        await unitOfWork.BeginTransactionAsync(ct);
+        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
+        if (!eligibility.IsEligible)
+        {
+            return BadRequest(new
+            {
+                message = eligibility.ReasonMessage,
+                nextEligibleDate = eligibility.NextEligibleDate,
+                daysRemaining = eligibility.DaysRemaining
+            });
+        }
+
+        await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
             var slot = await SlotRepo.GetByIdAsync(id, ct);
@@ -263,6 +302,15 @@ public class AppointmentSlotsController(
             {
                 await unitOfWork.RollbackTransactionAsync(ct);
                 return BadRequest(new { message = $"Appointment slot {id} is in the past and cannot be booked." });
+            }
+
+            var donorBookedSlots = await SlotRepo.FindAsync(
+                s => s.IsBooked && s.DonorUserId == currentUserId.Value,
+                ct);
+            if (donorBookedSlots.Any(s => slot.SlotStartUtc < s.SlotEndUtc && slot.SlotEndUtc > s.SlotStartUtc))
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return Conflict(new { message = "You already have an overlapping booked appointment slot." });
             }
 
             slot.IsBooked = true;
@@ -342,64 +390,110 @@ public class AppointmentSlotsController(
         [FromBody] ConfirmSlotArrivalDto? dto,
         CancellationToken ct)
     {
-        var slot = await SlotRepo.GetByIdAsync(id, ct);
-        if (slot is null)
+        await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        BloodDonation donation;
+        try
         {
-            return NotFound(new { message = $"Appointment slot with ID {id} was not found." });
+            var slot = await SlotRepo.GetByIdAsync(id, ct);
+            if (slot is null)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return NotFound(new { message = $"Appointment slot with ID {id} was not found." });
+            }
+
+            if (!EnsureHospitalAuthorization(slot.HospitalId, out var errorResult))
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return errorResult!;
+            }
+
+            if (!slot.IsBooked || !slot.DonorUserId.HasValue)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return BadRequest(new { message = $"Appointment slot {id} does not have an active registered donor booking." });
+            }
+
+            // Guard: a slot can only produce one donation record, however many times the button is pressed.
+            var alreadyConfirmed = await DonationRepo.FindAsync(d => d.AppointmentSlotId == id, ct);
+            if (alreadyConfirmed.Count > 0)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return Conflict(new { message = $"Appointment slot {id} has already been confirmed and recorded as a donation." });
+            }
+
+            var donor = await UserRepo.GetByIdAsync(slot.DonorUserId.Value, ct);
+            if (donor is null)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return NotFound(new { message = $"Donor with ID {slot.DonorUserId.Value} was not found." });
+            }
+
+            var eligibility = await eligibilityService.GetEligibilityDetailsAsync(donor.Id, ct);
+            if (!eligibility.IsEligible)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return BadRequest(new
+                {
+                    message = eligibility.ReasonMessage,
+                    nextEligibleDate = eligibility.NextEligibleDate,
+                    daysRemaining = eligibility.DaysRemaining
+                });
+            }
+
+            var rawBloodType = !string.IsNullOrWhiteSpace(dto?.BloodType)
+                ? dto.BloodType.Trim()
+                : (!string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : "O+");
+
+            if (!BloodTypes.IsValid(rawBloodType))
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return BadRequest(new { message = $"Invalid blood type '{rawBloodType}'." });
+            }
+
+            var bloodType = BloodTypes.Normalize(rawBloodType);
+            var units = dto is not null && dto.UnitsDonated > 0 ? dto.UnitsDonated : 1;
+            var now = DateTime.UtcNow;
+
+            donation = new BloodDonation
+            {
+                UserId = donor.Id,
+                AppointmentSlotId = slot.Id,
+                BloodType = bloodType,
+                UnitsDonated = units,
+                DonationDate = now,
+                Status = DonationStatuses.Completed,
+                IsVerifiedByHospital = true,
+                VerifiedAt = now,
+                VerifiedByHospitalId = slot.HospitalId,
+                Notes = dto?.Notes
+            };
+
+            await DonationRepo.AddAsync(donation, ct);
+
+            donor.LastDonationDate = now;
+            UserRepo.Update(donor);
+
+            await unitOfWork.CompleteAsync(ct);
+
+            await bloodInventoryService.TryCreditVerifiedDonationAsync(
+                slot.HospitalId,
+                donation.BloodType,
+                donation.UnitsDonated,
+                donation.Id,
+                ct);
+
+            await unitOfWork.CommitTransactionAsync(ct);
         }
-
-        if (!EnsureHospitalAuthorization(slot.HospitalId, out var errorResult))
+        catch (DbUpdateException ex) when (ex.InnerException is not null)
         {
-            return errorResult!;
+            await unitOfWork.RollbackTransactionAsync(ct);
+            return Conflict(new { message = "The donation could not be confirmed because another request changed the linked records. Retry the confirmation." });
         }
-
-        if (!slot.IsBooked || !slot.DonorUserId.HasValue)
+        catch
         {
-            return BadRequest(new { message = $"Appointment slot {id} does not have an active registered donor booking." });
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw;
         }
-
-        // Guard: a slot can only produce one donation record, however many times the button is pressed.
-        var alreadyConfirmed = await DonationRepo.FindAsync(d => d.AppointmentSlotId == id, ct);
-        if (alreadyConfirmed.Count > 0)
-        {
-            return Conflict(new { message = $"Appointment slot {id} has already been confirmed and recorded as a donation." });
-        }
-
-        var donor = await UserRepo.GetByIdAsync(slot.DonorUserId.Value, ct);
-        if (donor is null)
-        {
-            return NotFound(new { message = $"Donor with ID {slot.DonorUserId.Value} was not found." });
-        }
-
-        var bloodType = !string.IsNullOrWhiteSpace(dto?.BloodType)
-            ? dto.BloodType.Trim()
-            : (!string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : "O+");
-
-        var units = dto is not null && dto.UnitsDonated > 0 ? dto.UnitsDonated : 1;
-
-        var donation = new BloodDonation
-        {
-            UserId = donor.Id,
-            AppointmentSlotId = slot.Id,
-            BloodType = bloodType,
-            UnitsDonated = units,
-            DonationDate = slot.SlotStartUtc,
-            Status = "Completed",
-            IsVerifiedByHospital = true,
-            VerifiedAt = DateTime.UtcNow,
-            VerifiedByHospitalId = slot.HospitalId,
-            Notes = dto?.Notes
-        };
-
-        await DonationRepo.AddAsync(donation, ct);
-        await unitOfWork.CompleteAsync(ct);
-
-        await bloodInventoryService.TryCreditVerifiedDonationAsync(
-            slot.HospitalId,
-            donation.BloodType,
-            donation.UnitsDonated,
-            donation.Id,
-            ct);
 
         return Ok(new DonationResponseDto(
             donation.Id,

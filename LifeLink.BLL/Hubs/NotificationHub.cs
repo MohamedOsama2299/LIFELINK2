@@ -24,18 +24,34 @@ public class NotificationHub : Hub
             throw new HubException("Unauthorized: Authentication required.");
         }
 
+        if (string.IsNullOrWhiteSpace(groupName))
+        {
+            throw new HubException("Invalid group name.");
+        }
+
         var normalizedGroupName = groupName.Trim().ToLowerInvariant();
 
         // 1. Restrict Admin groups
         if (normalizedGroupName.StartsWith("admin") || normalizedGroupName.Contains("admins"))
         {
-            if (!user.IsInRole("Admin"))
+            if (!user.IsInRole(AppRoles.Admin))
             {
                 throw new HubException($"Unauthorized: Admin privileges required to join '{groupName}'.");
             }
         }
 
-        // 2. Restrict Hospital groups (e.g., "hospital_12", "hospitals")
+        // 2. Restrict user_* personal notification groups
+        if (normalizedGroupName.StartsWith("user_"))
+        {
+            var expectedUserGroup = $"user_{Context.UserIdentifier}";
+            if (!user.IsInRole(AppRoles.Admin) &&
+                !string.Equals(groupName.Trim(), expectedUserGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new HubException("Unauthorized: You cannot join another user's notification group.");
+            }
+        }
+
+        // 3. Restrict Hospital groups (e.g., "hospital_12", "hospitals")
         if (normalizedGroupName.StartsWith("hospital"))
         {
             var isHospitalUser = user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin);
@@ -49,16 +65,18 @@ public class NotificationHub : Hub
             // If group is formatted as "hospital_{id}", verify hospital identity unless Admin
             if (!isAdmin && normalizedGroupName.StartsWith("hospital_"))
             {
-                var parts = groupName.Split('_');
-                if (parts.Length > 1 && int.TryParse(parts[1], out var targetHospitalId))
+                var parts = groupName.Trim().Split('_');
+                if (parts.Length != 2 || !int.TryParse(parts[1], out var targetHospitalId))
                 {
-                    var userHospitalIdStr = user.FindFirst("hospital_id")?.Value
-                                         ?? user.FindFirst("HospitalId")?.Value;
+                    throw new HubException("Invalid hospital group format.");
+                }
 
-                    if (!int.TryParse(userHospitalIdStr, out var callerHospitalId) || callerHospitalId != targetHospitalId)
-                    {
-                        throw new HubException($"Unauthorized: You cannot join a group for a different hospital.");
-                    }
+                var userHospitalIdStr = user.FindFirst("hospital_id")?.Value
+                                     ?? user.FindFirst("HospitalId")?.Value;
+
+                if (!int.TryParse(userHospitalIdStr, out var callerHospitalId) || callerHospitalId != targetHospitalId)
+                {
+                    throw new HubException("Unauthorized: You cannot join a group for a different hospital.");
                 }
             }
         }

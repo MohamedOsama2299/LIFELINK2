@@ -1,3 +1,4 @@
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -9,7 +10,8 @@ namespace LifeLink.BLL.Services;
 /// </summary>
 public class AiAgentService(
     IUnitOfWork unitOfWork,
-    ILocationService locationService) : IAiAgentService
+    ILocationService locationService,
+    IEligibilityService eligibilityService) : IAiAgentService
 {
     // Radius cap for nearby-hospital searches (km)
     private const double DefaultRadiusKm = 50.0;
@@ -31,7 +33,9 @@ public class AiAgentService(
         var inventories = await inventoryRepo.FindAsync(
             bi => bi.BloodType == query.BloodType && bi.UnitsAvailable > 0,
             ct);
-        var inventoryByHospital = inventories.ToDictionary(bi => bi.HospitalId);
+        var inventoryByHospital = inventories
+            .GroupBy(bi => bi.HospitalId)
+            .ToDictionary(g => g.Key, g => g.First());
 
         // Only hospitals that actually hold the requested blood type
         var eligible = hospitals
@@ -100,6 +104,16 @@ public class AiAgentService(
     {
         var hospitalRepo = unitOfWork.Repository<Hospital>();
         var slotRepo     = unitOfWork.Repository<AppointmentSlot>();
+
+        // Validate donor eligibility when authenticated
+        if (callerUserId.HasValue)
+        {
+            var eligibility = await eligibilityService.GetEligibilityDetailsAsync(callerUserId.Value, ct);
+            if (!eligibility.IsEligible)
+            {
+                throw new InvalidOperationException(eligibility.ReasonMessage);
+            }
+        }
 
         // Validate hospital existence
         var hospital = await hospitalRepo.GetByIdAsync(dto.HospitalId, ct)
@@ -179,7 +193,9 @@ public class AiAgentService(
             bi => bi.BloodType == query.BloodType && bi.UnitsAvailable > 0,
             ct);
 
-        var inventoryByHospital = inventories.ToDictionary(bi => bi.HospitalId);
+        var inventoryByHospital = inventories
+            .GroupBy(bi => bi.HospitalId)
+            .ToDictionary(g => g.Key, g => g.First());
         var hospitalLookup      = hospitals.ToDictionary(h => h.Id);
 
         var nearbyItems = inventories

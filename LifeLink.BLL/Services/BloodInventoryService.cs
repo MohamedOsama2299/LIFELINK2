@@ -1,3 +1,4 @@
+using System.Data;
 using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
@@ -8,6 +9,8 @@ namespace LifeLink.BLL.Services;
 /// <summary>
 /// Business service implementing blood inventory management, stock level audits,
 /// stock transfers between hospitals, and low-inventory alert monitoring.
+/// Every stock mutation is recorded as a batch so that UnitsAvailable is always
+/// derived from unexpired batch quantities.
 /// </summary>
 public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryService
 {
@@ -20,34 +23,8 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
             ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
 
-        var stocks = await InventoryRepo.FindAsync(i => i.HospitalId == hospitalId, ct);
-
-        // Map existing stocks
-        var stockMap = stocks.ToDictionary(s => s.BloodType.ToUpperInvariant());
-        var result = new List<BloodInventoryDto>();
-
-        foreach (var type in BloodTypes.All)
-        {
-            if (stockMap.TryGetValue(type, out var stock))
-            {
-                result.Add(MapToDto(stock, hospital.Name));
-            }
-            else
-            {
-                // Unregistered blood types are represented with 0 available units
-                result.Add(new BloodInventoryDto(
-                    Id: 0,
-                    HospitalId: hospital.Id,
-                    HospitalName: hospital.Name,
-                    BloodType: type,
-                    UnitsAvailable: 0,
-                    Status: DetermineStatus(0),
-                    LastUpdated: DateTime.UtcNow
-                ));
-            }
-        }
-
-        return result;
+        var stocks = await InventoryRepo.FindAsync(s => s.HospitalId == hospitalId, ct);
+        return stocks.Select(s => ToDto(s, hospital.Name)).ToList();
     }
 
     public async Task<HospitalInventorySummaryDto> GetHospitalInventorySummaryAsync(int hospitalId, CancellationToken ct = default)
@@ -55,17 +32,15 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
             ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
 
-        var stockDtos = await GetHospitalInventoryAsync(hospitalId, ct);
-        var totalUnits = stockDtos.Sum(s => s.UnitsAvailable);
-        var lowStockCount = stockDtos.Count(s => s.UnitsAvailable <= 5);
+        var stocks = await InventoryRepo.FindAsync(s => s.HospitalId == hospitalId, ct);
+        var dtos = stocks.Select(s => ToDto(s, hospital.Name)).ToList();
 
         return new HospitalInventorySummaryDto(
-            HospitalId: hospital.Id,
+            HospitalId: hospitalId,
             HospitalName: hospital.Name,
-            TotalUnitsAvailable: totalUnits,
-            LowStockAlertsCount: lowStockCount,
-            Stocks: stockDtos
-        );
+            TotalUnitsAvailable: dtos.Sum(s => s.UnitsAvailable),
+            LowStockAlertsCount: dtos.Count(s => s.UnitsAvailable < 5),
+            Stocks: dtos);
     }
 
     public async Task<IReadOnlyList<BloodInventoryDto>> GetAllInventoriesAsync(
@@ -74,224 +49,99 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         int threshold = 5,
         CancellationToken ct = default)
     {
-        var normalizedType = !string.IsNullOrWhiteSpace(bloodType) ? BloodTypes.Normalize(bloodType) : null;
+        var normalizedType = string.IsNullOrWhiteSpace(bloodType) ? null : BloodTypes.Normalize(bloodType);
         var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
+        var all = await InventoryRepo.GetAllAsync(ct);
 
-        var inventories = await InventoryRepo.FindAsync(
-            i => (normalizedType == null || i.BloodType == normalizedType) &&
-                 (!lowStockOnly || i.UnitsAvailable <= threshold),
-            ct);
+        var filtered = all.Where(s =>
+            (string.IsNullOrWhiteSpace(normalizedType) || s.BloodType == normalizedType) &&
+            (!lowStockOnly || s.UnitsAvailable < threshold));
 
-        return inventories
-            .Select(i => MapToDto(i, hospitals.GetValueOrDefault(i.HospitalId, "Unknown Hospital")))
-            .OrderBy(i => i.HospitalName)
-            .ThenBy(i => i.BloodType)
+        return filtered
+            .Select(s => ToDto(s, hospitals.GetValueOrDefault(s.HospitalId) ?? "Unknown Hospital"))
             .ToList();
     }
 
     public async Task<BloodInventoryDto?> GetStockAsync(int hospitalId, string bloodType, CancellationToken ct = default)
     {
         var normalizedType = BloodTypes.Normalize(bloodType);
+        var stock = await InventoryRepo.FirstOrDefaultAsync(s => s.HospitalId == hospitalId && s.BloodType == normalizedType, ct);
+        if (stock is null)
+        {
+            return null;
+        }
+
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct);
-        if (hospital is null) return null;
-
-        var stock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == hospitalId && i.BloodType == normalizedType, ct);
-
-        if (stock is null)
-        {
-            return new BloodInventoryDto(
-                Id: 0,
-                HospitalId: hospital.Id,
-                HospitalName: hospital.Name,
-                BloodType: normalizedType,
-                UnitsAvailable: 0,
-                Status: DetermineStatus(0),
-                LastUpdated: DateTime.UtcNow
-            );
-        }
-
-        return MapToDto(stock, hospital.Name);
+        return ToDto(stock, hospital?.Name ?? "Unknown Hospital");
     }
 
-    public async Task<BloodInventoryDto> AddStockAsync(
+    public Task<BloodInventoryDto> AddStockAsync(
         int hospitalId,
         string bloodType,
         int units,
         string? notes = null,
-        CancellationToken ct = default)
-    {
-        if (units <= 0)
+        CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
         {
-            throw new ArgumentException("Units to add must be greater than zero.", nameof(units));
-        }
+            var batch = await AddBatchCoreAsync(hospitalId, bloodType, units, null, null, notes, token);
+            var stock = await SyncInventoryWithBatchesAsync(hospitalId, batch.BloodType, token);
+            return await ToStockDtoAsync(stock, token);
+        }, ct);
 
-        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
-        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
-            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
-
-        var stock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == hospitalId && i.BloodType == normalizedType, ct);
-
-        if (stock is null)
-        {
-            stock = new BloodInventory
-            {
-                HospitalId = hospitalId,
-                BloodType = normalizedType,
-                UnitsAvailable = units,
-                LastUpdated = DateTime.UtcNow
-            };
-            await InventoryRepo.AddAsync(stock, ct);
-        }
-        else
-        {
-            stock.UnitsAvailable += units;
-            stock.LastUpdated = DateTime.UtcNow;
-            InventoryRepo.Update(stock);
-        }
-
-        await unitOfWork.CompleteAsync(ct);
-        return MapToDto(stock, hospital.Name);
-    }
-
-    public async Task<BloodInventoryDto> DeductStockAsync(
+    public Task<BloodInventoryDto> DeductStockAsync(
         int hospitalId,
         string bloodType,
         int units,
         string? notes = null,
-        CancellationToken ct = default)
-    {
-        if (units <= 0)
+        CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
         {
-            throw new ArgumentException("Units to deduct must be greater than zero.", nameof(units));
-        }
+            var normalizedType = BloodTypes.Normalize(bloodType);
+            await DeductFromBatchesAsync(hospitalId, normalizedType, units, notes, token);
+            var stock = await SyncInventoryWithBatchesAsync(hospitalId, normalizedType, token);
+            return await ToStockDtoAsync(stock, token);
+        }, ct);
 
-        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
-        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
-            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
-
-        var stock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == hospitalId && i.BloodType == normalizedType, ct);
-
-        if (stock is null || stock.UnitsAvailable < units)
-        {
-            var available = stock?.UnitsAvailable ?? 0;
-            throw new InvalidOperationException(
-                $"Insufficient stock at {hospital.Name} for blood type {normalizedType}. Available: {available} units, requested deduction: {units} units.");
-        }
-
-        stock.UnitsAvailable -= units;
-        stock.LastUpdated = DateTime.UtcNow;
-        InventoryRepo.Update(stock);
-
-        await unitOfWork.CompleteAsync(ct);
-        return MapToDto(stock, hospital.Name);
-    }
-
-    public async Task<BloodInventoryDto> SetStockAsync(
+    public Task<BloodInventoryDto> SetStockAsync(
         int hospitalId,
         string bloodType,
         int units,
         string? notes = null,
-        CancellationToken ct = default)
-    {
-        if (units < 0)
+        CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
         {
-            throw new ArgumentException("Units cannot be negative.", nameof(units));
-        }
+            var normalizedType = BloodTypes.Normalize(bloodType);
+            var current = await GetActiveBatchTotalAsync(hospitalId, normalizedType, token);
 
-        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
-        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
-            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
-
-        var stock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == hospitalId && i.BloodType == normalizedType, ct);
-
-        if (stock is null)
-        {
-            stock = new BloodInventory
+            if (units > current)
             {
-                HospitalId = hospitalId,
-                BloodType = normalizedType,
-                UnitsAvailable = units,
-                LastUpdated = DateTime.UtcNow
-            };
-            await InventoryRepo.AddAsync(stock, ct);
-        }
-        else
-        {
-            stock.UnitsAvailable = units;
-            stock.LastUpdated = DateTime.UtcNow;
-            InventoryRepo.Update(stock);
-        }
-
-        await unitOfWork.CompleteAsync(ct);
-        return MapToDto(stock, hospital.Name);
-    }
-
-    public async Task<bool> TransferStockAsync(TransferStockDto dto, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(dto);
-
-        if (dto.FromHospitalId == dto.ToHospitalId)
-        {
-            throw new InvalidOperationException("Source and destination hospitals cannot be the same.");
-        }
-
-        if (dto.Units <= 0)
-        {
-            throw new ArgumentException("Transfer units must be greater than zero.", nameof(dto.Units));
-        }
-
-        var normalizedType = ValidateAndNormalizeBloodType(dto.BloodType);
-
-        var fromHospital = await HospitalRepo.GetByIdAsync(dto.FromHospitalId, ct)
-            ?? throw new KeyNotFoundException($"Source hospital with ID {dto.FromHospitalId} was not found.");
-
-        var toHospital = await HospitalRepo.GetByIdAsync(dto.ToHospitalId, ct)
-            ?? throw new KeyNotFoundException($"Destination hospital with ID {dto.ToHospitalId} was not found.");
-
-        var fromStock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == dto.FromHospitalId && i.BloodType == normalizedType, ct);
-
-        if (fromStock is null || fromStock.UnitsAvailable < dto.Units)
-        {
-            var available = fromStock?.UnitsAvailable ?? 0;
-            throw new InvalidOperationException(
-                $"Source hospital '{fromHospital.Name}' has insufficient stock of {normalizedType} (Available: {available}, Requested: {dto.Units}).");
-        }
-
-        var toStock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == dto.ToHospitalId && i.BloodType == normalizedType, ct);
-
-        // Deduct from source
-        fromStock.UnitsAvailable -= dto.Units;
-        fromStock.LastUpdated = DateTime.UtcNow;
-        InventoryRepo.Update(fromStock);
-
-        // Add to destination
-        if (toStock is null)
-        {
-            toStock = new BloodInventory
+                await AddBatchCoreAsync(hospitalId, normalizedType, units - current, null, null, notes, token);
+            }
+            else if (units < current)
             {
-                HospitalId = dto.ToHospitalId,
-                BloodType = normalizedType,
-                UnitsAvailable = dto.Units,
-                LastUpdated = DateTime.UtcNow
-            };
-            await InventoryRepo.AddAsync(toStock, ct);
-        }
-        else
-        {
-            toStock.UnitsAvailable += dto.Units;
-            toStock.LastUpdated = DateTime.UtcNow;
-            InventoryRepo.Update(toStock);
-        }
+                await DeductFromBatchesAsync(hospitalId, normalizedType, current - units, notes, token);
+            }
 
-        await unitOfWork.CompleteAsync(ct);
-        return true;
-    }
+            var stock = await SyncInventoryWithBatchesAsync(hospitalId, normalizedType, token);
+            return await ToStockDtoAsync(stock, token);
+        }, ct);
+
+    public Task<bool> TransferStockAsync(TransferStockDto dto, CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
+        {
+            var fromHospital = await HospitalRepo.GetByIdAsync(dto.FromHospitalId, token)
+                ?? throw new KeyNotFoundException($"Source hospital with ID {dto.FromHospitalId} was not found.");
+            var toHospital = await HospitalRepo.GetByIdAsync(dto.ToHospitalId, token)
+                ?? throw new KeyNotFoundException($"Destination hospital with ID {dto.ToHospitalId} was not found.");
+
+            var normalizedType = BloodTypes.Normalize(dto.BloodType);
+            await DeductFromBatchesAsync(dto.FromHospitalId, normalizedType, dto.Units, dto.Notes, token);
+            await AddBatchCoreAsync(dto.ToHospitalId, normalizedType, dto.Units, null, null, dto.Notes, token);
+
+            await SyncInventoryWithBatchesAsync(dto.FromHospitalId, normalizedType, token);
+            await SyncInventoryWithBatchesAsync(dto.ToHospitalId, normalizedType, token);
+            return true;
+        }, ct);
 
     public async Task<IReadOnlyList<LowStockAlertDto>> GetLowStockAlertsAsync(
         int? hospitalId = null,
@@ -299,22 +149,17 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         CancellationToken ct = default)
     {
         var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
+        var stocks = await InventoryRepo.GetAllAsync(ct);
 
-        var lowInventories = await InventoryRepo.FindAsync(
-            i => (!hospitalId.HasValue || i.HospitalId == hospitalId.Value) &&
-                 i.UnitsAvailable <= threshold,
-            ct);
-
-        return lowInventories
-            .Select(i => new LowStockAlertDto(
-                HospitalId: i.HospitalId,
-                HospitalName: hospitals.GetValueOrDefault(i.HospitalId, "Unknown Hospital"),
-                BloodType: i.BloodType,
-                UnitsAvailable: i.UnitsAvailable,
-                Threshold: threshold,
-                Severity: i.UnitsAvailable <= 2 ? "Critical" : "Warning"
-            ))
-            .OrderBy(a => a.UnitsAvailable)
+        return stocks
+            .Where(s => (!hospitalId.HasValue || s.HospitalId == hospitalId.Value) && s.UnitsAvailable < threshold)
+            .Select(s => new LowStockAlertDto(
+                s.HospitalId,
+                hospitals.GetValueOrDefault(s.HospitalId) ?? "Unknown Hospital",
+                s.BloodType,
+                s.UnitsAvailable,
+                threshold,
+                s.UnitsAvailable == 0 ? "Critical" : "Low"))
             .ToList();
     }
 
@@ -323,209 +168,319 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
             ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
 
-        var existingStocks = await InventoryRepo.FindAsync(i => i.HospitalId == hospitalId, ct);
-        var existingTypes = existingStocks.Select(s => s.BloodType.ToUpperInvariant()).ToHashSet();
+        var existing = await InventoryRepo.FindAsync(s => s.HospitalId == hospitalId, ct);
+        var existingTypes = existing.Select(s => s.BloodType).ToHashSet();
 
-        foreach (var type in BloodTypes.All)
-        {
-            if (!existingTypes.Contains(type))
+        var missing = BloodTypes.All
+            .Where(bt => !existingTypes.Contains(BloodTypes.Normalize(bt)))
+            .Select(bt => new BloodInventory
             {
-                await InventoryRepo.AddAsync(new BloodInventory
-                {
-                    HospitalId = hospitalId,
-                    BloodType = type,
-                    UnitsAvailable = 0,
-                    LastUpdated = DateTime.UtcNow
-                }, ct);
-            }
+                HospitalId = hospitalId,
+                BloodType = BloodTypes.Normalize(bt),
+                UnitsAvailable = 0,
+                LastUpdated = DateTime.UtcNow
+            })
+            .ToList();
+
+        if (missing.Count > 0)
+        {
+            await InventoryRepo.AddRangeAsync(missing, ct);
+            await unitOfWork.CompleteAsync(ct);
+            existing = await InventoryRepo.FindAsync(s => s.HospitalId == hospitalId, ct);
         }
 
-        await unitOfWork.CompleteAsync(ct);
-        return await GetHospitalInventorySummaryAsync(hospitalId, ct);
+        var dtos = existing.Select(s => ToDto(s, hospital.Name)).ToList();
+        return new HospitalInventorySummaryDto(
+            HospitalId: hospitalId,
+            HospitalName: hospital.Name,
+            TotalUnitsAvailable: dtos.Sum(s => s.UnitsAvailable),
+            LowStockAlertsCount: dtos.Count(s => s.UnitsAvailable < 5),
+            Stocks: dtos);
     }
 
-    public async Task<BloodBatchDto> AddBatchAsync(
+    public Task<BloodBatchDto> AddBatchAsync(
         int hospitalId,
         string bloodType,
         int units,
         DateTime? collectedAtUtc = null,
         DateTime? expiresAtUtc = null,
         string? notes = null,
-        CancellationToken ct = default)
-    {
-        if (units <= 0)
+        CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
         {
-            throw new ArgumentException("Units must be greater than zero.", nameof(units));
-        }
-
-        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
-        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
-            ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
-
-        var collected = collectedAtUtc ?? DateTime.UtcNow;
-        var expires = expiresAtUtc ?? collected.AddDays(35);
-
-        var batch = new BloodBatch
-        {
-            HospitalId = hospitalId,
-            BloodType = normalizedType,
-            Units = units,
-            CollectedAtUtc = collected,
-            ExpiresAtUtc = expires,
-            IsExpired = expires <= DateTime.UtcNow,
-            Notes = notes
-        };
-
-        await BatchRepo.AddAsync(batch, ct);
-        await unitOfWork.CompleteAsync(ct);
-
-        await RecalculateAvailableAsync(hospitalId, normalizedType, ct);
-
-        return new BloodBatchDto(
-            Id: batch.Id,
-            HospitalId: batch.HospitalId,
-            HospitalName: hospital.Name,
-            BloodType: batch.BloodType,
-            Units: batch.Units,
-            CollectedAtUtc: batch.CollectedAtUtc,
-            ExpiresAtUtc: batch.ExpiresAtUtc,
-            IsExpired: batch.IsExpired,
-            Notes: batch.Notes
-        );
-    }
+            var batch = await AddBatchCoreAsync(hospitalId, bloodType, units, collectedAtUtc, expiresAtUtc, notes, token);
+            var hospital = await HospitalRepo.GetByIdAsync(hospitalId, token);
+            return ToBatchDto(batch, hospital?.Name ?? "Unknown Hospital");
+        }, ct);
 
     public async Task<IReadOnlyList<BloodBatchDto>> GetExpiringSoonAsync(
         int hospitalId,
         int days = 7,
         CancellationToken ct = default)
     {
-        if (days < 0)
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddDays(days);
+        var batches = await BatchRepo.FindAsync(
+            b => b.HospitalId == hospitalId && !b.IsExpired && b.ExpiresAtUtc > now && b.ExpiresAtUtc <= cutoff,
+            ct);
+
+        var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct);
+        return batches.OrderBy(b => b.ExpiresAtUtc).Select(b => ToBatchDto(b, hospital?.Name ?? "Unknown Hospital")).ToList();
+    }
+
+    public Task<int> RecalculateAvailableAsync(int hospitalId, string bloodType, CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
         {
-            throw new ArgumentException("Days must be zero or greater.", nameof(days));
+            var normalizedType = BloodTypes.Normalize(bloodType);
+            var stock = await SyncInventoryWithBatchesAsync(hospitalId, normalizedType, token);
+            return stock.UnitsAvailable;
+        }, ct);
+
+    public Task TryCreditVerifiedDonationAsync(
+        int hospitalId,
+        string bloodType,
+        int unitsDonated,
+        int donationId,
+        CancellationToken ct = default) =>
+        ExecuteInTransactionAsync(async token =>
+        {
+            var normalizedType = BloodTypes.Normalize(bloodType);
+            var batch = await AddBatchCoreAsync(
+                hospitalId,
+                normalizedType,
+                unitsDonated,
+                null,
+                null,
+                $"Credited from verified donation #{donationId}.",
+                token);
+            await SyncInventoryWithBatchesAsync(hospitalId, batch.BloodType, token);
+        }, ct);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    //  Batch / inventory helpers
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private async Task<BloodBatch> AddBatchCoreAsync(
+        int hospitalId,
+        string bloodType,
+        int units,
+        DateTime? collectedAtUtc,
+        DateTime? expiresAtUtc,
+        string? notes,
+        CancellationToken ct)
+    {
+        if (units <= 0)
+        {
+            throw new ArgumentException("Units must be greater than zero.", nameof(units));
+        }
+
+        var normalizedType = BloodTypes.Normalize(bloodType);
+        if (!BloodTypes.IsValid(normalizedType))
+        {
+            throw new ArgumentException("Blood type must be a valid ABO/Rh blood group.", nameof(bloodType));
         }
 
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct)
             ?? throw new KeyNotFoundException($"Hospital with ID {hospitalId} was not found.");
 
         var now = DateTime.UtcNow;
-        var cutoff = now.AddDays(days);
+        var collected = collectedAtUtc ?? now;
+        var expires = expiresAtUtc ?? collected.AddDays(35);
 
-        var batches = await BatchRepo.FindAsync(
-            b => b.HospitalId == hospitalId &&
-                 !b.IsExpired &&
-                 b.ExpiresAtUtc >= now &&
-                 b.ExpiresAtUtc <= cutoff,
-            ct);
+        if (collected > now)
+        {
+            throw new ArgumentException("CollectedAtUtc cannot be in the future.", nameof(collectedAtUtc));
+        }
 
-        return batches
-            .OrderBy(b => b.ExpiresAtUtc)
-            .Select(b => new BloodBatchDto(
-                Id: b.Id,
-                HospitalId: b.HospitalId,
-                HospitalName: hospital.Name,
-                BloodType: b.BloodType,
-                Units: b.Units,
-                CollectedAtUtc: b.CollectedAtUtc,
-                ExpiresAtUtc: b.ExpiresAtUtc,
-                IsExpired: b.IsExpired,
-                Notes: b.Notes
-            ))
-            .ToList();
+        if (expires <= now)
+        {
+            throw new ArgumentException("ExpiresAtUtc must be in the future. Expired batches cannot be added to inventory.", nameof(expiresAtUtc));
+        }
+
+        if (expires <= collected)
+        {
+            throw new ArgumentException("ExpiresAtUtc must be greater than CollectedAtUtc.", nameof(expiresAtUtc));
+        }
+
+        var batch = new BloodBatch
+        {
+            HospitalId = hospital.Id,
+            BloodType = normalizedType,
+            Units = units,
+            CollectedAtUtc = collected,
+            ExpiresAtUtc = expires,
+            IsExpired = false,
+            Notes = notes
+        };
+
+        await BatchRepo.AddAsync(batch, ct);
+        await unitOfWork.CompleteAsync(ct);
+        return batch;
     }
 
-    public async Task<int> RecalculateAvailableAsync(
+    private async Task<int> DeductFromBatchesAsync(
         int hospitalId,
         string bloodType,
-        CancellationToken ct = default)
+        int units,
+        string? notes,
+        CancellationToken ct)
     {
-        var normalizedType = ValidateAndNormalizeBloodType(bloodType);
-        var now = DateTime.UtcNow;
+        if (units <= 0)
+        {
+            throw new ArgumentException("Units to deduct must be greater than zero.", nameof(units));
+        }
 
-        var activeBatches = await BatchRepo.FindAsync(
+        var now = DateTime.UtcNow;
+        var batches = (await BatchRepo.FindAsync(
+                b => b.HospitalId == hospitalId &&
+                     b.BloodType == bloodType &&
+                     !b.IsExpired &&
+                     b.ExpiresAtUtc > now,
+                ct))
+            .OrderBy(b => b.ExpiresAtUtc)
+            .ToList();
+
+        var remaining = units;
+        foreach (var batch in batches)
+        {
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            var consumed = Math.Min(batch.Units, remaining);
+            batch.Units -= consumed;
+            remaining -= consumed;
+
+            if (batch.Units == 0)
+            {
+                batch.IsExpired = true;
+            }
+
+            batch.Notes = string.IsNullOrWhiteSpace(notes) ? batch.Notes : notes;
+            BatchRepo.Update(batch);
+        }
+
+        if (remaining > 0)
+        {
+            var available = units - remaining;
+            throw new ArgumentException(
+                $"Insufficient unexpired batch stock. Requested {units} unit(s) but only {available} unit(s) are available for FIFO deduction.",
+                nameof(units));
+        }
+
+        await unitOfWork.CompleteAsync(ct);
+        return units;
+    }
+
+    private async Task<int> GetActiveBatchTotalAsync(int hospitalId, string bloodType, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var batches = await BatchRepo.FindAsync(
             b => b.HospitalId == hospitalId &&
-                 b.BloodType == normalizedType &&
+                 b.BloodType == bloodType &&
                  !b.IsExpired &&
                  b.ExpiresAtUtc > now,
             ct);
 
-        var totalUnits = activeBatches.Sum(b => b.Units);
+        return batches.Sum(b => b.Units);
+    }
 
-        var stock = await InventoryRepo.FirstOrDefaultAsync(
-            i => i.HospitalId == hospitalId && i.BloodType == normalizedType,
-            ct);
+    private async Task<BloodInventory> SyncInventoryWithBatchesAsync(int hospitalId, string bloodType, CancellationToken ct)
+    {
+        var total = await GetActiveBatchTotalAsync(hospitalId, bloodType, ct);
+        var stock = await InventoryRepo.FirstOrDefaultAsync(s => s.HospitalId == hospitalId && s.BloodType == bloodType, ct);
 
         if (stock is null)
         {
             stock = new BloodInventory
             {
                 HospitalId = hospitalId,
-                BloodType = normalizedType,
-                UnitsAvailable = totalUnits,
-                LastUpdated = now
+                BloodType = bloodType,
+                UnitsAvailable = total,
+                LastUpdated = DateTime.UtcNow
             };
             await InventoryRepo.AddAsync(stock, ct);
         }
-        else
+        else if (stock.UnitsAvailable != total)
         {
-            stock.UnitsAvailable = totalUnits;
-            stock.LastUpdated = now;
+            stock.UnitsAvailable = total;
+            stock.LastUpdated = DateTime.UtcNow;
             InventoryRepo.Update(stock);
         }
 
         await unitOfWork.CompleteAsync(ct);
-        return totalUnits;
+        return stock;
     }
 
-    public async Task TryCreditVerifiedDonationAsync(
-        int hospitalId,
-        string bloodType,
-        int unitsDonated,
-        int donationId,
-        CancellationToken ct = default)
+    private async Task<BloodInventoryDto> ToStockDtoAsync(BloodInventory stock, CancellationToken ct)
     {
+        var hospital = await HospitalRepo.GetByIdAsync(stock.HospitalId, ct);
+        return ToDto(stock, hospital?.Name ?? "Unknown Hospital");
+    }
+
+    private async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken ct)
+    {
+        var ownsTransaction = !unitOfWork.HasActiveTransaction;
+        if (ownsTransaction)
+        {
+            await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        }
+
         try
         {
-            await AddStockAsync(
-                hospitalId,
-                bloodType,
-                unitsDonated > 0 ? unitsDonated : 1,
-                $"Receipt verified for donation #{donationId}",
-                ct);
+            var result = await operation(ct);
+            if (ownsTransaction)
+            {
+                await unitOfWork.CommitTransactionAsync(ct);
+            }
+
+            return result;
         }
-        catch (Exception)
+        catch
         {
-            // Stock was updated or handled; continue
+            if (ownsTransaction)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+            }
+
+            throw;
         }
     }
 
-    private static BloodInventoryDto MapToDto(BloodInventory entity, string hospitalName) =>
+    private async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct) =>
+        await ExecuteInTransactionAsync(async token =>
+        {
+            await operation(token);
+            return true;
+        }, ct);
+
+    private static BloodInventoryDto ToDto(BloodInventory stock, string hospitalName) =>
         new(
-            Id: entity.Id,
-            HospitalId: entity.HospitalId,
-            HospitalName: hospitalName,
-            BloodType: entity.BloodType,
-            UnitsAvailable: entity.UnitsAvailable,
-            Status: DetermineStatus(entity.UnitsAvailable),
-            LastUpdated: entity.LastUpdated
-        );
+            stock.Id,
+            stock.HospitalId,
+            hospitalName,
+            stock.BloodType,
+            stock.UnitsAvailable,
+            stock.UnitsAvailable switch
+            {
+                0 => "Critical",
+                < 5 => "Low",
+                _ => "Sufficient"
+            },
+            stock.LastUpdated);
 
-    private static string DetermineStatus(int units) =>
-        units switch
-        {
-            <= 2 => "Critical",
-            <= 5 => "Low",
-            _ => "Sufficient"
-        };
-
-    private static string ValidateAndNormalizeBloodType(string bloodType)
-    {
-        if (!BloodTypes.IsValid(bloodType))
-        {
-            throw new ArgumentException(
-                $"Invalid blood type '{bloodType}'. Valid types are: {string.Join(", ", BloodTypes.All)}",
-                nameof(bloodType));
-        }
-
-        return BloodTypes.Normalize(bloodType);
-    }
+    private static BloodBatchDto ToBatchDto(BloodBatch batch, string hospitalName) =>
+        new(
+            batch.Id,
+            batch.HospitalId,
+            hospitalName,
+            batch.BloodType,
+            batch.Units,
+            batch.CollectedAtUtc,
+            batch.ExpiresAtUtc,
+            batch.ExpiresAtUtc <= DateTime.UtcNow || batch.IsExpired,
+            batch.Notes);
 }

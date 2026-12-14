@@ -1,6 +1,9 @@
+using System.Net;
 using LifeLink.BLL.Hubs;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
+using LifeLink.Core.Exceptions;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.SignalR;
 
@@ -12,7 +15,7 @@ namespace LifeLink.BLL.Services;
 public class DonationRequestService(
     IUnitOfWork unitOfWork,
     IBloodInventoryService bloodInventoryService,
-    IEmailService emailService,
+    IBackgroundEmailDispatcher backgroundEmailDispatcher,
     IHubContext<NotificationHub> notificationHub) : IDonationRequestService
 {
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -42,9 +45,9 @@ public class DonationRequestService(
             throw new KeyNotFoundException($"Donation request #{requestId} not found.");
         }
 
-        // 2. Validate current status: Accepted or In-Transit
+        // 2. Validate current status: Pending, Accepted, or In-Transit
         var currentStatus = request.Status?.Trim() ?? string.Empty;
-        var validStatuses = new[] { "Accepted", "In-Transit", "InTransit", "InProgress", "Active" };
+        var validStatuses = new[] { "Pending", "Accepted", "In-Transit", "InTransit", "InProgress", "Active" };
         var isAcceptedOrInTransit = validStatuses.Any(s => string.Equals(s, currentStatus, StringComparison.OrdinalIgnoreCase));
 
         if (!isAcceptedOrInTransit)
@@ -64,12 +67,28 @@ public class DonationRequestService(
         {
             if (!callerHospitalId.HasValue || callerHospitalId.Value != request.HospitalId.Value)
             {
-                throw new UnauthorizedAccessException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
+                throw new ForbiddenException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
             }
         }
 
+        // 4. Find the scheduled/pending/active donor donation record
+        var activeDonation = await DonationRepo.FirstOrDefaultAsync(
+            d => d.DonationRequestId == requestId &&
+                 (d.Status == DonationStatuses.Pending || d.Status == DonationStatuses.Scheduled || d.Status == DonationStatuses.Active || d.Status == DonationStatuses.InTransit),
+            ct);
+
+        if (activeDonation is null)
+        {
+            throw new InvalidOperationException(
+                $"Donation request #{requestId} cannot be completed because no donor has accepted it.");
+        }
+
+        var donor = await UserRepo.GetByIdAsync(activeDonation.UserId, ct)
+            ?? throw new InvalidOperationException(
+                $"Donation request #{requestId} cannot be completed because the accepted donor was not found.");
+
         // Determine target hospital ID for inventory addition
-        var targetHospitalId = request.HospitalId ?? callerHospitalId;
+        var targetHospitalId = request.HospitalId ?? activeDonation.TargetHospitalId ?? callerHospitalId;
         if (!targetHospitalId.HasValue || targetHospitalId.Value <= 0)
         {
             throw new InvalidOperationException("No valid Hospital ID could be determined for adding the donated blood inventory.");
@@ -81,30 +100,28 @@ public class DonationRequestService(
             throw new KeyNotFoundException($"Hospital #{targetHospitalId.Value} not found.");
         }
 
-        // 4. Find the scheduled/active donor donation record
-        var activeDonation = await DonationRepo.FirstOrDefaultAsync(
-            d => d.DonationRequestId == requestId && (d.Status == "Scheduled" || d.Status == "Active"),
-            ct);
-
-        User? donor = null;
-        if (activeDonation is not null)
+        // Hospital staff may only complete donations destined for their own hospital.
+        if (!isAdmin && callerHospitalId.HasValue)
         {
-            donor = await UserRepo.GetByIdAsync(activeDonation.UserId, ct);
-        }
-        else
-        {
-            // Fallback: Check if there's any completed donation or search by request user
-            var anyDonation = await DonationRepo.FirstOrDefaultAsync(d => d.DonationRequestId == requestId, ct);
-            if (anyDonation is not null)
+            var matchesRequest = request.HospitalId.HasValue && request.HospitalId.Value == callerHospitalId.Value;
+            var matchesDonation = activeDonation.TargetHospitalId.HasValue &&
+                                 activeDonation.TargetHospitalId.Value == callerHospitalId.Value;
+            if (!matchesRequest || !matchesDonation)
             {
-                donor = await UserRepo.GetByIdAsync(anyDonation.UserId, ct);
+                throw new ForbiddenException(
+                    "You are only authorized to complete donations accepted for your hospital.");
             }
         }
 
         var now = DateTime.UtcNow;
 
         // 5. Execute within a Database Transaction
-        await unitOfWork.BeginTransactionAsync(ct);
+        var ownsTransaction = !unitOfWork.HasActiveTransaction;
+        if (ownsTransaction)
+        {
+            await unitOfWork.BeginTransactionAsync(ct);
+        }
+
         try
         {
             // Update request
@@ -140,8 +157,10 @@ public class DonationRequestService(
                 UserRepo.Update(donor);
             }
 
-            // Increase Hospital Blood Stock / Inventory
-            var bloodType = !string.IsNullOrWhiteSpace(request.BloodType) ? request.BloodType : donor?.BloodType ?? "O+";
+            // Increase Hospital Blood Stock / Inventory using the actual donated blood type
+            var bloodType = !string.IsNullOrWhiteSpace(activeDonation?.BloodType)
+                ? activeDonation.BloodType
+                : (!string.IsNullOrWhiteSpace(donor?.BloodType) ? donor.BloodType : request.BloodType);
             var updatedInventory = await bloodInventoryService.AddStockAsync(
                 targetHospitalId.Value,
                 bloodType,
@@ -164,7 +183,10 @@ public class DonationRequestService(
             }
 
             await unitOfWork.CompleteAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
+            if (ownsTransaction)
+            {
+                await unitOfWork.CommitTransactionAsync(ct);
+            }
 
             // 6. Asynchronous Side-effects (SignalR + Email)
             if (donor is not null)
@@ -192,18 +214,21 @@ public class DonationRequestService(
                     // SignalR delivery is best-effort
                 }
 
-                // Email notification
+                // Email notification via Hangfire background job
                 try
                 {
+                    var encodedName = WebUtility.HtmlEncode(donor.FullName);
+                    var encodedHospital = WebUtility.HtmlEncode(hospital.Name);
+                    var encodedBloodType = WebUtility.HtmlEncode(bloodType);
                     var emailSubject = "LifeLink - Thank You For Your Life-Saving Blood Donation!";
                     var emailHtml = $@"
                         <div style='font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;'>
-                            <h2 style='color: #c92a2a;'>Thank You, {donor.FullName}!</h2>
+                            <h2 style='color: #c92a2a;'>Thank You, {encodedName}!</h2>
                             <p>We are delighted to confirm that your blood donation has been successfully processed and verified.</p>
                             <table style='width: 100%; border-collapse: collapse; margin: 20px 0;'>
                                 <tr><td style='padding: 8px; font-weight: bold;'>Request ID:</td><td style='padding: 8px;'>#{request.Id}</td></tr>
-                                <tr><td style='padding: 8px; font-weight: bold;'>Hospital:</td><td style='padding: 8px;'>{hospital.Name}</td></tr>
-                                <tr><td style='padding: 8px; font-weight: bold;'>Blood Group:</td><td style='padding: 8px;'>{bloodType}</td></tr>
+                                <tr><td style='padding: 8px; font-weight: bold;'>Hospital:</td><td style='padding: 8px;'>{encodedHospital}</td></tr>
+                                <tr><td style='padding: 8px; font-weight: bold;'>Blood Group:</td><td style='padding: 8px;'>{encodedBloodType}</td></tr>
                                 <tr><td style='padding: 8px; font-weight: bold;'>Units Donated:</td><td style='padding: 8px;'>{dto.UnitsDonated} unit(s)</td></tr>
                                 <tr><td style='padding: 8px; font-weight: bold;'>Completed Date:</td><td style='padding: 8px;'>{now:yyyy-MM-dd HH:mm} UTC</td></tr>
                             </table>
@@ -211,11 +236,11 @@ public class DonationRequestService(
                             <p style='color: #868e96; font-size: 12px; margin-top: 30px;'>LifeLink Blood Donation Management System</p>
                         </div>";
 
-                    _ = emailService.SendEmailAsync(donor.Email, emailSubject, emailHtml, ct);
+                    backgroundEmailDispatcher.EnqueueEmail(donor.Email, emailSubject, emailHtml);
                 }
                 catch
                 {
-                    // Email delivery is best-effort
+                    // Email enqueue is best-effort
                 }
             }
 
@@ -235,7 +260,11 @@ public class DonationRequestService(
         }
         catch
         {
-            await unitOfWork.RollbackTransactionAsync(ct);
+            if (ownsTransaction)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+            }
+
             throw;
         }
     }
@@ -275,16 +304,16 @@ public class DonationRequestService(
         {
             if (!callerHospitalId.HasValue || callerHospitalId.Value != request.HospitalId.Value)
             {
-                throw new UnauthorizedAccessException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
+                throw new ForbiddenException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
             }
         }
 
         var now = DateTime.UtcNow;
 
-        // ─── 2. Find any in-transit donor linked to this request ─────────────────────
+        // ─── 2. Find any active donor linked to this request ─────────────────────────
         var activeDonation = await DonationRepo.FirstOrDefaultAsync(
             d => d.DonationRequestId == requestId &&
-                 (d.Status == "Scheduled" || d.Status == "In-Transit" || d.Status == "Active"),
+                 (d.Status == DonationStatuses.Pending || d.Status == DonationStatuses.Scheduled || d.Status == DonationStatuses.InTransit || d.Status == DonationStatuses.Active),
             ct);
 
         User? donor = null;
@@ -320,6 +349,7 @@ public class DonationRequestService(
                     r => r.Id != requestId
                          && !r.IsCancelled
                          && !r.IsFulfilled
+                         && !r.IsExchange
                          && r.BloodType == bloodType
                          && (r.Status == "Pending" || r.Status == "Active")
                          && (!r.ExpiresAt.HasValue || r.ExpiresAt.Value > now),
@@ -439,12 +469,12 @@ public class DonationRequestService(
                     : (originalHospital?.Name ?? request.HospitalName ?? request.Address ?? "Original Hospital");
 
                 decimal? destLat = rerouteScenario == "Rerouted"
-                    ? newRequest?.Latitude
-                    : originalHospital is not null ? (decimal)originalHospital.Latitude : request.Latitude;
+                    ? (newHospital is not null ? (decimal)newHospital.Latitude : newRequest?.Latitude)
+                    : (originalHospital is not null ? (decimal)originalHospital.Latitude : request.Latitude);
 
                 decimal? destLng = rerouteScenario == "Rerouted"
-                    ? newRequest?.Longitude
-                    : originalHospital is not null ? (decimal)originalHospital.Longitude : request.Longitude;
+                    ? (newHospital is not null ? (decimal)newHospital.Longitude : newRequest?.Longitude)
+                    : (originalHospital is not null ? (decimal)originalHospital.Longitude : request.Longitude);
 
                 string? mapsUrl = destLat.HasValue && destLng.HasValue
                     ? $"https://www.google.com/maps/dir/?api=1&destination={destLat.Value},{destLng.Value}&travelmode=driving"
@@ -477,10 +507,14 @@ public class DonationRequestService(
                 }
                 catch { /* Best-effort */ }
 
-                // Email notification
+                // Email notification via Hangfire background job
                 try
                 {
-                    var scenario = rerouteScenario == "Rerouted" ? "Rerouted" : "Fallback to General Inventory";
+                    var encodedDonorName = WebUtility.HtmlEncode(donor.FullName);
+                    var encodedPatientName = WebUtility.HtmlEncode(newRequest?.PatientName ?? string.Empty);
+                    var encodedDestHospital = WebUtility.HtmlEncode(destHospitalName);
+                    var encodedBloodType = WebUtility.HtmlEncode(newRequest?.BloodType ?? string.Empty);
+
                     var emailSubject = rerouteScenario == "Rerouted"
                         ? "LifeLink — You Have Been Rerouted to a New Donation Request"
                         : "LifeLink — Please Proceed to Hospital for General Blood Donation";
@@ -489,14 +523,14 @@ public class DonationRequestService(
                         ? $@"
                             <div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;border:1px solid #e0e0e0;border-radius:8px;'>
                                 <h2 style='color:#c92a2a;'>Important Update: Request Rerouted</h2>
-                                <p>Dear <strong>{donor.FullName}</strong>,</p>
+                                <p>Dear <strong>{encodedDonorName}</strong>,</p>
                                 <p>The donation request you were heading to (<strong>#{requestId}</strong>) was cancelled by the hospital.</p>
                                 <p>You have been <strong>automatically rerouted</strong> to a new nearby request:</p>
                                 <table style='width:100%;border-collapse:collapse;margin:16px 0;'>
                                     <tr><td style='padding:8px;font-weight:bold;'>New Request ID:</td><td style='padding:8px;'>#{newRequest?.Id}</td></tr>
-                                    <tr><td style='padding:8px;font-weight:bold;'>Patient:</td><td style='padding:8px;'>{newRequest?.PatientName}</td></tr>
-                                    <tr><td style='padding:8px;font-weight:bold;'>Hospital:</td><td style='padding:8px;'>{destHospitalName}</td></tr>
-                                    <tr><td style='padding:8px;font-weight:bold;'>Blood Type:</td><td style='padding:8px;'>{newRequest?.BloodType}</td></tr>
+                                    <tr><td style='padding:8px;font-weight:bold;'>Patient:</td><td style='padding:8px;'>{encodedPatientName}</td></tr>
+                                    <tr><td style='padding:8px;font-weight:bold;'>Hospital:</td><td style='padding:8px;'>{encodedDestHospital}</td></tr>
+                                    <tr><td style='padding:8px;font-weight:bold;'>Blood Type:</td><td style='padding:8px;'>{encodedBloodType}</td></tr>
                                     {(mapsUrl is not null ? $"<tr><td style='padding:8px;font-weight:bold;'>Navigation:</td><td style='padding:8px;'><a href='{mapsUrl}'>Open in Google Maps</a></td></tr>" : "")}
                                 </table>
                                 <p style='color:#495057;'>Please update your navigation. Thank you for your continued generosity!</p>
@@ -505,16 +539,16 @@ public class DonationRequestService(
                         : $@"
                             <div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;border:1px solid #e0e0e0;border-radius:8px;'>
                                 <h2 style='color:#c92a2a;'>Important Update: Continue to Hospital</h2>
-                                <p>Dear <strong>{donor.FullName}</strong>,</p>
+                                <p>Dear <strong>{encodedDonorName}</strong>,</p>
                                 <p>The donation request you were heading to (<strong>#{requestId}</strong>) was cancelled by the hospital.</p>
                                 <p>No other matching requests were found nearby. However, your donation is still urgently needed!</p>
-                                <p>Please <strong>continue to {destHospitalName}</strong> to make a <strong>general blood inventory donation</strong>. The hospital will add your blood directly to their stock to help future patients.</p>
+                                <p>Please <strong>continue to {encodedDestHospital}</strong> to make a <strong>general blood inventory donation</strong>. The hospital will add your blood directly to their stock to help future patients.</p>
                                 {(mapsUrl is not null ? $"<p><a href='{mapsUrl}' style='background:#c92a2a;color:#fff;padding:10px 20px;border-radius:4px;text-decoration:none;'>Open Navigation</a></p>" : "")}
                                 <p style='color:#495057;margin-top:20px;'>Your time and generosity save lives. Thank you!</p>
                                 <p style='color:#868e96;font-size:12px;margin-top:30px;'>LifeLink Blood Donation Management System</p>
                             </div>";
 
-                    _ = emailService.SendEmailAsync(donor.Email, emailSubject, emailHtml, ct);
+                    backgroundEmailDispatcher.EnqueueEmail(donor.Email, emailSubject, emailHtml);
                 }
                 catch { /* Best-effort */ }
             }

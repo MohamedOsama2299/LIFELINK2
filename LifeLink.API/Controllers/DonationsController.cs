@@ -1,4 +1,5 @@
 using LifeLink.API.Extensions;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -40,11 +41,15 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         }
 
         var existingPendingDonation = await DonationRepo.FirstOrDefaultAsync(
-            d => d.UserId == currentUserId.Value && d.Status == "Pending",
+            d => d.UserId == currentUserId.Value &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Active),
             ct);
         if (existingPendingDonation is not null)
         {
-            return BadRequest(new { message = "You already have a donation awaiting hospital confirmation." });
+            return BadRequest(new { message = "You already have an active donation awaiting confirmation or completion." });
         }
 
         if (!donor.IsActive)
@@ -75,11 +80,26 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
             });
         }
 
-        // 2. Verify DonationRequest exists
+        // 2. Verify DonationRequest exists and is open
         var request = await RequestRepo.GetByIdAsync(dto.DonationRequestId, ct);
         if (request is null)
         {
             return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} does not exist." });
+        }
+
+        if (request.UserId == currentUserId.Value)
+        {
+            return BadRequest(new { message = "You cannot donate to your own donation request." });
+        }
+
+        if (request.IsCancelled || string.Equals(request.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} has been cancelled." });
+        }
+
+        if (request.ExpiresAt.HasValue && request.ExpiresAt.Value <= DateTime.UtcNow)
+        {
+            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} has expired." });
         }
 
         if (request.IsFulfilled)
@@ -87,15 +107,24 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
             return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} is already marked as fulfilled." });
         }
 
+        var donorBloodType = !string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : request.BloodType;
+        if (!BloodTypes.IsValid(donorBloodType) || !BloodCompatibility.IsRbcCompatible(donorBloodType, request.BloodType))
+        {
+            return BadRequest(new
+            {
+                message = $"Donor blood type '{donorBloodType}' is not compatible with requested blood type '{request.BloodType}'."
+            });
+        }
+
         // 3. Create the donation entity bound to authenticated donor
         var donation = new BloodDonation
         {
             UserId = currentUserId.Value,
             DonationRequestId = dto.DonationRequestId,
-            BloodType = !string.IsNullOrEmpty(donor.BloodType) ? donor.BloodType : request.BloodType,
+            BloodType = BloodTypes.Normalize(donorBloodType),
             UnitsDonated = dto.UnitsDonated > 0 ? dto.UnitsDonated : 1,
             DonationDate = DateTime.UtcNow,
-            Status = "Pending",
+            Status = DonationStatuses.Pending,
             Notes = dto.Notes
         };
 
@@ -153,6 +182,21 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
 
         var donations = await DonationRepo.FindAsync(d => d.UserId == donorId, ct);
 
+        if (donorId != currentUserId.Value && !User.IsAdmin() && User.IsHospitalStaff())
+        {
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue)
+            {
+                return Forbid();
+            }
+
+            donations = await FilterDonationsForHospitalAsync(donations, callerHospitalId.Value, ct);
+            if (donations.Count == 0)
+            {
+                return Forbid();
+            }
+        }
+
         var result = donations.Select(d => new DonationResponseDto(
             d.Id,
             d.DonationRequestId ?? 0,
@@ -189,6 +233,21 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         if (donation.UserId != currentUserId.Value && !User.IsAdmin() && !User.IsHospitalStaff())
         {
             return Forbid();
+        }
+
+        if (donation.UserId != currentUserId.Value && !User.IsAdmin() && User.IsHospitalStaff())
+        {
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue)
+            {
+                return Forbid();
+            }
+
+            var scoped = await FilterDonationsForHospitalAsync([donation], callerHospitalId.Value, ct);
+            if (scoped.Count == 0)
+            {
+                return Forbid();
+            }
         }
 
         var response = new DonationResponseDto(
@@ -248,7 +307,7 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         }
 
         // Only re-activate donations that were cascade-cancelled by a request cancellation
-        if (donation.Status != "Cancelled")
+        if (donation.Status != DonationStatuses.Cancelled)
         {
             return BadRequest(new
             {
@@ -257,9 +316,48 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
             });
         }
 
-        // Re-activate: detach from the cancelled request and mark as a standalone donation
+        if (!dto.HospitalId.HasValue || dto.HospitalId.Value <= 0)
+        {
+            return BadRequest(new { message = "A target HospitalId is required to proceed with a general donation." });
+        }
+
+        var hospitalExists = await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId.Value, ct);
+        if (!hospitalExists)
+        {
+            return NotFound(new { message = $"Hospital with ID {dto.HospitalId.Value} was not found." });
+        }
+
+        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
+        if (!eligibility.IsEligible)
+        {
+            return BadRequest(new
+            {
+                message = eligibility.ReasonMessage,
+                nextEligibleDate = eligibility.NextEligibleDate,
+                daysRemaining = eligibility.DaysRemaining
+            });
+        }
+
+        var existingActive = await DonationRepo.FirstOrDefaultAsync(
+            d => d.Id != id &&
+                 d.UserId == currentUserId.Value &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Active),
+            ct);
+        if (existingActive is not null)
+        {
+            return BadRequest(new { message = "You already have an active donation awaiting confirmation or completion." });
+        }
+
+        // Re-activate as Pending for hospital verification (never self-complete)
         donation.DonationRequestId = null;
-        donation.Status            = "Completed";
+        donation.TargetHospitalId  = dto.HospitalId.Value;
+        donation.Status            = DonationStatuses.Pending;
+        donation.IsVerifiedByHospital = false;
+        donation.VerifiedAt        = null;
+        donation.VerifiedByHospitalId = null;
         donation.DonationDate      = DateTime.UtcNow;
         donation.UnitsDonated      = dto.UnitsDonated > 0 ? dto.UnitsDonated : donation.UnitsDonated;
         donation.Notes             = string.IsNullOrWhiteSpace(dto.Notes)
@@ -280,5 +378,45 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         );
 
         return Ok(response);
+    }
+
+    private async Task<IReadOnlyList<BloodDonation>> FilterDonationsForHospitalAsync(
+        IReadOnlyList<BloodDonation> donations,
+        int hospitalId,
+        CancellationToken ct)
+    {
+        if (donations.Count == 0) return [];
+
+        var requestIds = donations
+            .Where(d => d.DonationRequestId.HasValue)
+            .Select(d => d.DonationRequestId!.Value)
+            .Distinct()
+            .ToHashSet();
+
+        var slotIds = donations
+            .Where(d => d.AppointmentSlotId.HasValue)
+            .Select(d => d.AppointmentSlotId!.Value)
+            .Distinct()
+            .ToHashSet();
+
+        var hospitalRequestIds = requestIds.Count > 0
+            ? (await RequestRepo.FindAsync(r => requestIds.Contains(r.Id) && r.HospitalId == hospitalId, ct))
+                .Select(r => r.Id)
+                .ToHashSet()
+            : [];
+
+        var hospitalSlotIds = slotIds.Count > 0
+            ? (await unitOfWork.Repository<AppointmentSlot>().FindAsync(
+                    s => slotIds.Contains(s.Id) && s.HospitalId == hospitalId, ct))
+                .Select(s => s.Id)
+                .ToHashSet()
+            : [];
+
+        return donations.Where(d =>
+            d.VerifiedByHospitalId == hospitalId ||
+            d.TargetHospitalId == hospitalId ||
+            (d.DonationRequestId.HasValue && hospitalRequestIds.Contains(d.DonationRequestId.Value)) ||
+            (d.AppointmentSlotId.HasValue && hospitalSlotIds.Contains(d.AppointmentSlotId.Value)))
+            .ToList();
     }
 }

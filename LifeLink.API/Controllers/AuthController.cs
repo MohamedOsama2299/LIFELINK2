@@ -1,15 +1,14 @@
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.IdentityModel.Tokens;
 
 namespace LifeLink.API.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[AllowAnonymous]
 [EnableRateLimiting("auth-limiter")]
 public class AuthController(IAuthService authService) : ControllerBase
 {
@@ -18,6 +17,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Donor registration payload.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("register-donor")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -30,29 +30,21 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var response = await authService.RegisterDonorAsync(dto, ct);
-            return Ok(response);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var response = await authService.RegisterDonorAsync(dto, ct);
+        return Ok(response);
     }
 
     /// <summary>
-    /// Registers a new hospital staff account and returns a JWT authentication token.
+    /// Registers a new hospital staff account and returns a JWT authentication token. Admin-only.
     /// </summary>
     /// <param name="dto">Hospital registration payload.</param>
     /// <param name="ct">Cancellation token.</param>
+    [Authorize(Roles = AppRoles.Admin)]
     [HttpPost("register-hospital")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<AuthResponseDto>> RegisterHospital(
         [FromBody] RegisterHospitalDto dto,
         CancellationToken ct)
@@ -62,19 +54,8 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var response = await authService.RegisterHospitalAsync(dto, ct);
-            return Ok(response);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var response = await authService.RegisterHospitalAsync(dto, ct);
+        return Ok(response);
     }
 
     /// <summary>
@@ -82,6 +63,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Login credentials payload.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("login")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -95,15 +77,8 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var response = await authService.LoginAsync(dto, ct);
-            return Ok(response);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return Unauthorized(new { message = ex.Message });
-        }
+        var response = await authService.LoginAsync(dto, ct);
+        return Ok(response);
     }
 
     /// <summary>
@@ -111,6 +86,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Forgot password request payload containing the user's registered email.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("forgot-password")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -123,19 +99,8 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            await authService.ForgotPasswordAsync(dto, ct);
-            return Ok(new { message = "If an account with this email exists, a password reset code has been sent." });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        await authService.ForgotPasswordAsync(dto, ct);
+        return Ok(new { message = "If an account with this email exists, a password reset code has been sent." });
     }
 
     /// <summary>
@@ -143,6 +108,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Verify reset code payload.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("verify-reset-code")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -155,24 +121,13 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
+        var isValid = await authService.VerifyResetCodeAsync(dto, ct);
+        if (!isValid)
         {
-            var isValid = await authService.VerifyResetCodeAsync(dto, ct);
-            if (!isValid)
-            {
-                return BadRequest(new { message = "Invalid or expired password reset code." });
-            }
+            return BadRequest(new { message = "Invalid or expired password reset code." });
+        }
 
-            return Ok(new { message = "Reset code is valid." });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        return Ok(new { message = "Reset code is valid." });
     }
 
     /// <summary>
@@ -180,6 +135,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Reset password payload containing email, code, and new password.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("reset-password")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -192,19 +148,8 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            await authService.ResetPasswordAsync(dto, ct);
-            return Ok(new { message = "Password has been successfully reset. You can now login with your new password." });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        await authService.ResetPasswordAsync(dto, ct);
+        return Ok(new { message = "Password has been successfully reset. You can now login with your new password." });
     }
 
     /// <summary>
@@ -213,8 +158,8 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Refresh token payload containing the expired access token and refresh token.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("refresh-token")]
-    [HttpPost("/auth/refresh-token")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -227,20 +172,9 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
-            var response = await authService.RefreshTokenAsync(dto, ipAddress, ct);
-            return Ok(response);
-        }
-        catch (SecurityTokenException ex)
-        {
-            return Unauthorized(new { message = ex.Message });
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var response = await authService.RefreshTokenAsync(dto, ipAddress, ct);
+        return Ok(response);
     }
 
     /// <summary>
@@ -248,8 +182,8 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Payload containing the refresh token to revoke.</param>
     /// <param name="ct">Cancellation token.</param>
+    [AllowAnonymous]
     [HttpPost("revoke-token")]
-    [HttpPost("/auth/revoke-token")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> RevokeToken(
@@ -261,15 +195,8 @@ public class AuthController(IAuthService authService) : ControllerBase
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
-            await authService.RevokeTokenAsync(dto, ipAddress, ct);
-            return Ok(new { message = "Token successfully revoked." });
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+        await authService.RevokeTokenAsync(dto, ipAddress, ct);
+        return Ok(new { message = "Token successfully revoked." });
     }
 }

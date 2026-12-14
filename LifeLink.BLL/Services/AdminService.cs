@@ -3,6 +3,7 @@ using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace LifeLink.BLL.Services;
 
@@ -10,7 +11,7 @@ namespace LifeLink.BLL.Services;
 /// Service implementing Admin dashboard aggregates, donation metrics reporting,
 /// top donor recognition, and user status administration.
 /// </summary>
-public class AdminService(IUnitOfWork unitOfWork) : IAdminService
+public class AdminService(IUnitOfWork unitOfWork, IMemoryCache memoryCache) : IAdminService
 {
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
@@ -175,7 +176,7 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
                 CreatedAt: u.CreatedAt,
                 LastDonationDate: lastDonationByDonor.GetValueOrDefault(u.Id),
                 Gender: u.Gender,
-                NationalId: u.NationalId
+                NationalId: u.NationalId ?? string.Empty
             ))
             .ToList();
 
@@ -193,9 +194,17 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
         var user = await UserRepo.GetByIdAsync(userId, ct)
             ?? throw new KeyNotFoundException($"User with ID {userId} was not found.");
 
+        var previousTokenVersion = user.TokenVersion;
         user.IsActive = isActive ?? !user.IsActive;
+        user.TokenVersion++;
+        if (!user.IsActive)
+        {
+            user.IsRefreshTokenRevoked = true;
+        }
+        user.UpdatedAt = DateTime.UtcNow;
         UserRepo.Update(user);
         await unitOfWork.CompleteAsync(ct);
+        memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
 
         var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
         var donations = await DonationRepo.FindAsync(d => d.UserId == userId && d.Status == "Completed", ct);
@@ -215,7 +224,7 @@ public class AdminService(IUnitOfWork unitOfWork) : IAdminService
             CreatedAt: user.CreatedAt,
             LastDonationDate: lastDonation,
             Gender: user.Gender,
-            NationalId: user.NationalId
+            NationalId: user.NationalId ?? string.Empty
         );
     }
 }

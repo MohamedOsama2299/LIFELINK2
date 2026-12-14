@@ -1,4 +1,6 @@
-﻿using LifeLink.Core.DTOs;
+using System.Data;
+using LifeLink.Core.Common;
+using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 
@@ -18,6 +20,14 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        if (!BloodTypes.IsValid(dto.RequestedBloodType) || !BloodTypes.IsValid(dto.ReplacementBloodType))
+        {
+            throw new ArgumentException("Requested and replacement blood types must be valid ABO/Rh blood groups.");
+        }
+
+        var requestedBloodType = BloodTypes.Normalize(dto.RequestedBloodType);
+        var replacementBloodType = BloodTypes.Normalize(dto.ReplacementBloodType);
+
         // 1. Verify hospital existence
         var hospitalRepo = unitOfWork.Repository<Hospital>();
         var hospital = await hospitalRepo.GetByIdAsync(hospitalId, ct)
@@ -25,9 +35,11 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
 
         // 2. Look up donor by National ID if registered on LifeLink platform
         var userRepo = unitOfWork.Repository<User>();
-        var donorUser = await userRepo.FirstOrDefaultAsync(u => u.NationalId == dto.DonorNationalId, ct);
+        var donorUser = !string.IsNullOrWhiteSpace(dto.DonorNationalId)
+            ? await userRepo.FirstOrDefaultAsync(u => u.NationalId == dto.DonorNationalId.Trim(), ct)
+            : null;
 
-        // Check 90-day cooldown eligibility if donor is registered
+        // Check IsActive, MedicalHistory, and 90-day cooldown eligibility if donor is registered
         if (donorUser is not null)
         {
             var eligibility = await eligibilityService.GetEligibilityDetailsAsync(donorUser.Id, ct);
@@ -39,51 +51,107 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
             }
         }
 
-        // 3. Execute atomic blood exchange inside database transaction
-        await unitOfWork.BeginTransactionAsync(ct);
+        // 3. Execute atomic blood exchange inside a serializable database transaction
+        var ownsTransaction = !unitOfWork.HasActiveTransaction;
+        if (ownsTransaction)
+        {
+            await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        }
+
         try
         {
             var inventoryRepo = unitOfWork.Repository<BloodInventory>();
+            var batchRepo = unitOfWork.Repository<BloodBatch>();
+            var now = DateTime.UtcNow;
 
-            // a. Check requested blood type stock
-            var requestedStock = await inventoryRepo.FirstOrDefaultAsync(
-                bi => bi.HospitalId == hospitalId && bi.BloodType == dto.RequestedBloodType, ct)
-                ?? throw new InvalidOperationException(
-                    $"Hospital '{hospital.Name}' currently has no stock recorded for requested blood type '{dto.RequestedBloodType}'.");
+            // a. Check requested blood type stock from unexpired batches and deduct FIFO
+            var activeReqBatches = (await batchRepo.FindAsync(
+                    b => b.HospitalId == hospitalId &&
+                         b.BloodType == requestedBloodType &&
+                         !b.IsExpired &&
+                         b.ExpiresAtUtc > now &&
+                         b.Units > 0,
+                    ct))
+                .OrderBy(b => b.ExpiresAtUtc)
+                .ToList();
 
-            if (requestedStock.UnitsAvailable < dto.RequestedUnits)
+            var availableUnits = activeReqBatches.Sum(b => b.Units);
+            if (availableUnits < dto.RequestedUnits)
             {
                 throw new InvalidOperationException(
-                    $"Insufficient stock for blood type '{dto.RequestedBloodType}'. " +
-                    $"Requested: {dto.RequestedUnits} units, Available: {requestedStock.UnitsAvailable} units.");
+                    $"Insufficient stock for blood type '{requestedBloodType}'. " +
+                    $"Requested: {dto.RequestedUnits} units, Available: {availableUnits} units.");
             }
 
-            // Deduct requested units
-            requestedStock.UnitsAvailable -= dto.RequestedUnits;
-            requestedStock.LastUpdated = DateTime.UtcNow;
-            inventoryRepo.Update(requestedStock);
-
-            // b. Upsert replacement blood type stock
-            var replacementStock = await inventoryRepo.FirstOrDefaultAsync(
-                bi => bi.HospitalId == hospitalId && bi.BloodType == dto.ReplacementBloodType, ct);
-
-            if (replacementStock is not null)
+            var remainingToDeduct = dto.RequestedUnits;
+            foreach (var batch in activeReqBatches)
             {
-                replacementStock.UnitsAvailable += dto.ReplacementUnits;
-                replacementStock.LastUpdated = DateTime.UtcNow;
-                inventoryRepo.Update(replacementStock);
-            }
-            else
-            {
-                var newStock = new BloodInventory
+                if (remainingToDeduct <= 0) break;
+                var take = Math.Min(batch.Units, remainingToDeduct);
+                batch.Units -= take;
+                remainingToDeduct -= take;
+                if (batch.Units == 0)
                 {
-                    HospitalId = hospitalId,
-                    BloodType = dto.ReplacementBloodType,
-                    UnitsAvailable = dto.ReplacementUnits,
-                    LastUpdated = DateTime.UtcNow
-                };
-                await inventoryRepo.AddAsync(newStock, ct);
+                    batch.IsExpired = true;
+                }
+
+                batchRepo.Update(batch);
             }
+
+            if (remainingToDeduct != 0)
+            {
+                throw new InvalidOperationException(
+                    "FIFO deduction could not consume the requested units from active blood batches.");
+            }
+
+            async Task SyncStockFromBatchesAsync(string bloodType, CancellationToken token)
+            {
+                var total = (await batchRepo.FindAsync(
+                        b => b.HospitalId == hospitalId &&
+                             b.BloodType == bloodType &&
+                             !b.IsExpired &&
+                             b.ExpiresAtUtc > now &&
+                             b.Units > 0,
+                        token))
+                    .Sum(b => b.Units);
+
+                var stock = await inventoryRepo.FirstOrDefaultAsync(
+                    bi => bi.HospitalId == hospitalId && bi.BloodType == bloodType, token);
+
+                if (stock is null)
+                {
+                    await inventoryRepo.AddAsync(new BloodInventory
+                    {
+                        HospitalId = hospitalId,
+                        BloodType = bloodType,
+                        UnitsAvailable = total,
+                        LastUpdated = DateTime.UtcNow
+                    }, token);
+                }
+                else if (stock.UnitsAvailable != total)
+                {
+                    stock.UnitsAvailable = total;
+                    stock.LastUpdated = DateTime.UtcNow;
+                    inventoryRepo.Update(stock);
+                }
+            }
+
+            await SyncStockFromBatchesAsync(requestedBloodType, ct);
+
+            // b. Record the replacement donation as a future-dated batch, then derive stock from batches
+            await batchRepo.AddAsync(new BloodBatch
+            {
+                HospitalId = hospitalId,
+                BloodType = replacementBloodType,
+                Units = dto.ReplacementUnits,
+                CollectedAtUtc = now,
+                ExpiresAtUtc = now.AddDays(35),
+                IsExpired = false,
+                Notes = $"Blood exchange replacement by {dto.DonorName}"
+            }, ct);
+
+            await unitOfWork.CompleteAsync(ct);
+            await SyncStockFromBatchesAsync(replacementBloodType, ct);
 
             // c. Update donor's LastDonationDate if registered
             if (donorUser is not null)
@@ -112,7 +180,10 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
             await transactionRepo.AddAsync(exchangeTransaction, ct);
 
             await unitOfWork.CompleteAsync(ct);
-            await unitOfWork.CommitTransactionAsync(ct);
+            if (ownsTransaction)
+            {
+                await unitOfWork.CommitTransactionAsync(ct);
+            }
 
             return new BloodExchangeResponseDto(
                 TransactionId: exchangeTransaction.Id,
@@ -129,7 +200,11 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
         }
         catch
         {
-            await unitOfWork.RollbackTransactionAsync(ct);
+            if (ownsTransaction)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+            }
+
             throw;
         }
     }

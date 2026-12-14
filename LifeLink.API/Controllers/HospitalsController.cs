@@ -151,32 +151,25 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
         int hospitalId;
         if (User.IsAdmin())
         {
-            // Admin must have an explicit hospital resolved from the linked request.
-            // We do NOT silently fall back to a hardcoded ID to avoid misassigning inventory.
-            if (!donation.DonationRequestId.HasValue)
+            var resolvedHospitalId = linkedRequest?.HospitalId ?? donation.TargetHospitalId;
+            if (!resolvedHospitalId.HasValue)
             {
                 return BadRequest(new
                 {
-                    message = "Cannot determine the target hospital for a standalone donation. " +
-                              "Please provide the HospitalId explicitly or link this donation to a request."
+                    message = "Cannot determine the target hospital for this donation. " +
+                              "Assign a hospital to the linked request or specify a target hospital before verifying receipt."
                 });
             }
 
-            if (linkedRequest?.HospitalId is null)
-            {
-                return BadRequest(new
-                {
-                    message = $"The linked donation request (#{donation.DonationRequestId.Value}) has no associated hospital. " +
-                              "Assign a hospital to the request before verifying receipt."
-                });
-            }
-
-            hospitalId = linkedRequest.HospitalId.Value;
+            hospitalId = resolvedHospitalId.Value;
         }
         else
         {
             var callerHospitalId = User.GetHospitalId();
-            if (!callerHospitalId.HasValue || linkedRequest?.HospitalId != callerHospitalId.Value)
+            var matchesRequest = linkedRequest is not null && linkedRequest.HospitalId == callerHospitalId;
+            var matchesTarget = linkedRequest is null && donation.TargetHospitalId == callerHospitalId;
+
+            if (!callerHospitalId.HasValue || (!matchesRequest && !matchesTarget))
             {
                 return Forbid();
             }
@@ -190,28 +183,62 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             return BadRequest(new { message = $"Hospital with ID {hospitalId} does not exist." });
         }
 
-        // Mark receipt verified
-        donation.IsVerifiedByHospital = true;
-        if (donation.Status == "Pending") donation.Status = "Completed";
-        donation.VerifiedAt = DateTime.UtcNow;
-        donation.VerifiedByHospitalId = hospitalId;
-        if (!string.IsNullOrWhiteSpace(dto?.Notes))
+        var now = DateTime.UtcNow;
+        await unitOfWork.BeginTransactionAsync(ct);
+        try
         {
-            donation.Notes = string.IsNullOrWhiteSpace(donation.Notes)
-                ? dto.Notes
-                : $"{donation.Notes} | Verification note: {dto.Notes}";
+            // Mark receipt verified
+            donation.IsVerifiedByHospital = true;
+            if (DonationStatuses.IsActive(donation.Status))
+            {
+                donation.Status = DonationStatuses.Completed;
+            }
+            donation.VerifiedAt = now;
+            donation.VerifiedByHospitalId = hospitalId;
+            if (!string.IsNullOrWhiteSpace(dto?.Notes))
+            {
+                donation.Notes = string.IsNullOrWhiteSpace(donation.Notes)
+                    ? dto.Notes
+                    : $"{donation.Notes} | Verification note: {dto.Notes}";
+            }
+
+            donationRepo.Update(donation);
+
+            // Update donor LastDonationDate for 90-day cooldown consistency
+            var userRepo = unitOfWork.Repository<User>();
+            var donor = await userRepo.GetByIdAsync(donation.UserId, ct);
+            if (donor is not null)
+            {
+                donor.LastDonationDate = now;
+                userRepo.Update(donor);
+            }
+
+            // Mark linked DonationRequest fulfilled when verified
+            if (linkedRequest is not null && !linkedRequest.IsFulfilled && !linkedRequest.IsCancelled)
+            {
+                linkedRequest.IsFulfilled = true;
+                linkedRequest.Status = "Fulfilled";
+                linkedRequest.CompletedAt = now;
+                unitOfWork.Repository<DonationRequest>().Update(linkedRequest);
+            }
+
+            await unitOfWork.CompleteAsync(ct);
+
+            // Credit hospital blood inventory inside the same transaction
+            await bloodInventoryService.TryCreditVerifiedDonationAsync(
+                hospitalId,
+                donation.BloodType,
+                donation.UnitsDonated,
+                donation.Id,
+                ct);
+
+            await unitOfWork.CommitTransactionAsync(ct);
         }
-
-        donationRepo.Update(donation);
-        await unitOfWork.CompleteAsync(ct);
-
-        // Automatically update the hospital's blood inventory
-        await bloodInventoryService.TryCreditVerifiedDonationAsync(
-            hospitalId,
-            donation.BloodType,
-            donation.UnitsDonated,
-            donation.Id,
-            ct);
+        catch
+        {
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw;
+        }
 
         var response = new DonationResponseDto(
             donation.Id,

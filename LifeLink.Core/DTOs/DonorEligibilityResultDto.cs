@@ -8,5 +8,7 @@ public record DonorEligibilityResultDto(
     DateTime? LastDonationDate,
     DateTime? NextEligibleDate,
     int DaysRemaining,
-    string ReasonMessage
+    string ReasonMessage,
+    bool HasMedicalBlocker = false,
+    bool IsActive = true
 );

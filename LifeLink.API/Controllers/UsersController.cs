@@ -1,17 +1,24 @@
 using LifeLink.API.Extensions;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace LifeLink.API.Controllers;
 
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
-public class UsersController(IUnitOfWork unitOfWork, ILocationService locationService, IPasswordHasher<User> passwordHasher) : ControllerBase
+public class UsersController(
+    IUnitOfWork unitOfWork,
+    ILocationService locationService,
+    IPasswordHasher<User> passwordHasher,
+    IEligibilityService eligibilityService,
+    IMemoryCache memoryCache) : ControllerBase
 {
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
 
@@ -41,7 +48,7 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             u.IsActive,
             u.MedicalHistory,
             u.Gender,
-            u.NationalId
+            u.NationalId ?? string.Empty
         ));
 
         return Ok(result);
@@ -76,7 +83,7 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             user.IsActive,
             user.MedicalHistory,
             user.Gender,
-            user.NationalId
+            user.NationalId ?? string.Empty
         ));
     }
 
@@ -119,13 +126,30 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             }
         }
 
-        // Fetch donors with recorded coordinates and optional blood type match
+        var effectiveRadius = Math.Clamp(maxDistanceKm, 0.1, 100.0);
+        var cooldownCutoff = DateTime.UtcNow.AddDays(-90);
+        var normalizedBloodType = !string.IsNullOrWhiteSpace(bloodType) && BloodTypes.IsValid(bloodType)
+            ? BloodTypes.Normalize(bloodType)
+            : bloodType;
+        var canSeeFullDonorPii = User.IsAdmin() || User.IsHospitalStaff();
+
+        // Fetch active, eligible donors with recorded coordinates and optional blood type match
         var donors = await UserRepo.FindAsync(
-            u => u.Latitude.HasValue && u.Longitude.HasValue &&
-                 (string.IsNullOrEmpty(bloodType) || u.BloodType == bloodType),
+            u => u.IsActive &&
+                 u.Role == AppRoles.Donor &&
+                 u.Latitude.HasValue &&
+                 u.Longitude.HasValue &&
+                 (!u.LastDonationDate.HasValue || u.LastDonationDate.Value <= cooldownCutoff) &&
+                 (string.IsNullOrEmpty(normalizedBloodType) || u.BloodType == normalizedBloodType),
             ct);
 
         var nearbyDonors = donors
+            .Where(u => string.IsNullOrWhiteSpace(u.MedicalHistory) ||
+                        (!u.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) &&
+                         !u.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) &&
+                         !u.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) &&
+                         !u.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) &&
+                         !u.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase)))
             .Select(u => new
             {
                 Donor = u,
@@ -135,17 +159,17 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
                     u.Latitude!.Value,
                     u.Longitude!.Value)
             })
-            .Where(x => x.DistanceKm <= maxDistanceKm)
+            .Where(x => x.DistanceKm <= effectiveRadius)
             .OrderBy(x => x.DistanceKm)
             .Select(x => new NearbyDonorDto(
                 x.Donor.Id,
                 x.Donor.FullName,
-                x.Donor.Email,
-                x.Donor.PhoneNumber,
+                canSeeFullDonorPii ? x.Donor.Email : string.Empty,
+                canSeeFullDonorPii ? x.Donor.PhoneNumber : string.Empty,
                 x.Donor.BloodType,
-                x.Donor.Address,
-                x.Donor.Latitude!.Value,
-                x.Donor.Longitude!.Value,
+                canSeeFullDonorPii ? x.Donor.Address : string.Empty,
+                canSeeFullDonorPii ? x.Donor.Latitude!.Value : Math.Round(x.Donor.Latitude!.Value, 2),
+                canSeeFullDonorPii ? x.Donor.Longitude!.Value : Math.Round(x.Donor.Longitude!.Value, 2),
                 x.DistanceKm
             ))
             .ToList();
@@ -166,12 +190,39 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             return BadRequest(new { message = "Password is required." });
         }
 
+        if (string.IsNullOrWhiteSpace(dto.Email))
+        {
+            return BadRequest(new { message = "Email is required." });
+        }
+
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var existingEmail = await UserRepo.FirstOrDefaultAsync(u => u.Email == normalizedEmail, ct);
+        if (existingEmail is not null)
+        {
+            return BadRequest(new { message = $"A user with email '{dto.Email}' already exists." });
+        }
+
+        var normalizedNationalId = string.IsNullOrWhiteSpace(dto.NationalId) ? null : dto.NationalId.Trim();
+        if (normalizedNationalId is not null)
+        {
+            var existingNatId = await UserRepo.FirstOrDefaultAsync(u => u.NationalId == normalizedNationalId, ct);
+            if (existingNatId is not null)
+            {
+                return BadRequest(new { message = $"A user with National ID '{normalizedNationalId}' already exists." });
+            }
+        }
+
+        if (!BloodTypes.IsValid(dto.BloodType))
+        {
+            return BadRequest(new { message = $"Invalid blood type '{dto.BloodType}'." });
+        }
+
         var user = new User
         {
             FullName = dto.FullName,
-            Email = dto.Email,
+            Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber,
-            BloodType = dto.BloodType,
+            BloodType = BloodTypes.Normalize(dto.BloodType),
             DateOfBirth = dto.DateOfBirth,
             Address = dto.Address,
             Latitude = dto.Latitude,
@@ -180,7 +231,7 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             HospitalId = dto.HospitalId,
             MedicalHistory = dto.MedicalHistory,
             Gender = dto.Gender,
-            NationalId = dto.NationalId?.Trim() ?? string.Empty
+            NationalId = normalizedNationalId
         };
 
         user.PasswordHash = passwordHasher.HashPassword(user, dto.PasswordHash);
@@ -204,7 +255,7 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
             user.IsActive,
             user.MedicalHistory,
             user.Gender,
-            user.NationalId
+            user.NationalId ?? string.Empty
         );
 
         return CreatedAtAction(nameof(GetById), new { id = user.Id }, response);
@@ -216,70 +267,52 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
     [HttpGet("{id:int}/eligibility")]
     public async Task<ActionResult<DonorEligibilityDto>> CheckEligibility(int id, CancellationToken ct)
     {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var isOwner = currentUserId.Value == id;
+        var isAdmin = User.IsAdmin();
+        if (!isOwner && !isAdmin && !User.IsHospitalStaff())
+        {
+            return Forbid();
+        }
+
+        if (!isOwner && !isAdmin && User.IsHospitalStaff())
+        {
+            var callerHospitalId = User.GetHospitalId();
+            if (!callerHospitalId.HasValue || !await IsDonorLinkedToHospitalAsync(id, callerHospitalId.Value, ct))
+            {
+                return Forbid();
+            }
+        }
+
         var user = await UserRepo.GetByIdAsync(id, ct);
         if (user is null)
         {
             return NotFound(new { message = $"User with ID {id} not found." });
         }
 
-        var donationRepo = unitOfWork.Repository<BloodDonation>();
-        var donations = await donationRepo.FindAsync(
-            d => d.UserId == id && d.Status == "Completed",
-            ct);
-
-        var lastDonation = donations.OrderByDescending(d => d.DonationDate).FirstOrDefault();
-        var now = DateTime.UtcNow;
-
-        int? daysSince = null;
-        int? daysRemaining = null;
-        DateTime? nextEligibleDate = null;
-        var isEligibleByDate = true;
-        var statusMessage = "Eligible to donate blood.";
-
-        if (lastDonation is not null)
-        {
-            daysSince = (int)(now - lastDonation.DonationDate).TotalDays;
-            if (daysSince < 90)
-            {
-                isEligibleByDate = false;
-                daysRemaining = 90 - daysSince.Value;
-                nextEligibleDate = lastDonation.DonationDate.AddDays(90);
-                statusMessage = $"Ineligible: Must wait at least 90 days between donations. {daysRemaining} days remaining until eligible on {nextEligibleDate:yyyy-MM-dd}.";
-            }
-        }
-
-        // Check medical blocker
-        var hasMedicalBlocker = !string.IsNullOrWhiteSpace(user.MedicalHistory) &&
-            (user.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase));
-
-        if (hasMedicalBlocker)
-        {
-            statusMessage = "Ineligible due to recorded medical conditions or health restrictions.";
-        }
-
-        if (!user.IsActive)
-        {
-            statusMessage = "User account is currently deactivated.";
-        }
-
-        var overallEligible = isEligibleByDate && !hasMedicalBlocker && user.IsActive;
+        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(id, ct);
+        int? daysSince = eligibility.LastDonationDate.HasValue
+            ? (int)(DateTime.UtcNow - eligibility.LastDonationDate.Value).TotalDays
+            : null;
+        int? daysRemaining = eligibility.DaysRemaining > 0 ? eligibility.DaysRemaining : null;
 
         return Ok(new DonorEligibilityDto(
             UserId: user.Id,
             FullName: user.FullName,
             BloodType: user.BloodType,
-            IsEligible: overallEligible,
+            IsEligible: eligibility.IsEligible,
             DaysSinceLastDonation: daysSince,
             DaysRemainingUntilEligible: daysRemaining,
-            LastDonationDate: lastDonation?.DonationDate,
-            NextEligibleDate: nextEligibleDate,
-            StatusMessage: statusMessage,
-            MedicalHistory: user.MedicalHistory,
-            HasMedicalBlocker: hasMedicalBlocker
+            LastDonationDate: eligibility.LastDonationDate,
+            NextEligibleDate: eligibility.NextEligibleDate,
+            StatusMessage: eligibility.ReasonMessage,
+            MedicalHistory: (isOwner || isAdmin) ? user.MedicalHistory : null,
+            HasMedicalBlocker: eligibility.HasMedicalBlocker
         ));
     }
 
@@ -298,20 +331,52 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
 
         user.FullName = dto.FullName;
         user.PhoneNumber = dto.PhoneNumber;
-        user.BloodType = dto.BloodType;
+        if (!string.IsNullOrWhiteSpace(dto.BloodType))
+        {
+            if (!BloodTypes.IsValid(dto.BloodType))
+            {
+                return BadRequest(new { message = $"Invalid blood type '{dto.BloodType}'." });
+            }
+            user.BloodType = BloodTypes.Normalize(dto.BloodType);
+        }
         user.Address = dto.Address;
+
+        var previousTokenVersion = user.TokenVersion;
+        var shouldRevokeToken = false;
 
         if (dto.Latitude.HasValue) user.Latitude = dto.Latitude.Value;
         if (dto.Longitude.HasValue) user.Longitude = dto.Longitude.Value;
-        if (!string.IsNullOrWhiteSpace(dto.Role)) user.Role = dto.Role;
+        if (!string.IsNullOrWhiteSpace(dto.Role) && !string.Equals(user.Role, dto.Role, StringComparison.OrdinalIgnoreCase))
+        {
+            user.Role = dto.Role;
+            shouldRevokeToken = true;
+        }
         if (dto.HospitalId.HasValue) user.HospitalId = dto.HospitalId;
         if (dto.MedicalHistory is not null) user.MedicalHistory = dto.MedicalHistory;
-        if (dto.IsActive.HasValue) user.IsActive = dto.IsActive.Value;
+        if (dto.IsActive.HasValue && user.IsActive != dto.IsActive.Value)
+        {
+            user.IsActive = dto.IsActive.Value;
+            shouldRevokeToken = true;
+            if (!user.IsActive)
+            {
+                user.IsRefreshTokenRevoked = true;
+            }
+        }
         if (dto.Gender.HasValue) user.Gender = dto.Gender.Value;
         if (!string.IsNullOrWhiteSpace(dto.NationalId)) user.NationalId = dto.NationalId.Trim();
 
+        if (shouldRevokeToken)
+        {
+            user.TokenVersion++;
+        }
+
         UserRepo.Update(user);
         await unitOfWork.CompleteAsync(ct);
+
+        if (shouldRevokeToken)
+        {
+            memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
+        }
 
         return NoContent();
     }
@@ -323,13 +388,51 @@ public class UsersController(IUnitOfWork unitOfWork, ILocationService locationSe
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
-        var deleted = await UserRepo.DeleteByIdAsync(id, ct);
-        if (!deleted)
+        var user = await UserRepo.GetByIdAsync(id, ct);
+        if (user is null)
         {
             return NotFound(new { message = $"User with ID {id} not found." });
         }
 
+        var previousTokenVersion = user.TokenVersion;
+        user.IsActive = false;
+        user.IsRefreshTokenRevoked = true;
+        user.TokenVersion++;
+        UserRepo.Update(user);
+        UserRepo.Delete(user);
+
         await unitOfWork.CompleteAsync(ct);
+        memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
         return NoContent();
+    }
+
+    private async Task<bool> IsDonorLinkedToHospitalAsync(int donorId, int hospitalId, CancellationToken ct)
+    {
+        var hasSlot = (await unitOfWork.Repository<AppointmentSlot>().FindAsync(
+            s => s.HospitalId == hospitalId && s.DonorUserId == donorId,
+            ct)).Any();
+        if (hasSlot) return true;
+
+        var hospitalRequests = await unitOfWork.Repository<DonationRequest>().FindAsync(
+            r => r.HospitalId == hospitalId,
+            ct);
+        if (hospitalRequests.Any(r => r.UserId == donorId))
+        {
+            return true;
+        }
+
+        var hospitalRequestIds = hospitalRequests.Select(r => r.Id).ToHashSet();
+        var donorDonations = await unitOfWork.Repository<BloodDonation>().FindAsync(
+            d => d.UserId == donorId,
+            ct);
+        if (donorDonations.Any(d =>
+                d.VerifiedByHospitalId == hospitalId ||
+                d.TargetHospitalId == hospitalId ||
+                (d.DonationRequestId.HasValue && hospitalRequestIds.Contains(d.DonationRequestId.Value))))
+        {
+            return true;
+        }
+
+        return false;
     }
 }

@@ -1,4 +1,5 @@
-﻿using LifeLink.Core.DTOs;
+using LifeLink.Core.Common;
+using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 
@@ -30,7 +31,7 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
         // Check the most recent completed donation in BloodDonations table
         var donationRepo = unitOfWork.Repository<BloodDonation>();
         var completedDonations = await donationRepo.FindAsync(
-            d => d.UserId == userId && d.Status == "Completed",
+            d => d.UserId == userId && d.Status == DonationStatuses.Completed,
             ct);
 
         var lastCompletedDonation = completedDonations.OrderByDescending(d => d.DonationDate).FirstOrDefault();
@@ -42,6 +43,39 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
             }
         }
 
+        var hasMedicalBlocker = !string.IsNullOrWhiteSpace(user.MedicalHistory) &&
+            (user.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) ||
+             user.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) ||
+             user.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) ||
+             user.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) ||
+             user.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase));
+
+        if (!user.IsActive)
+        {
+            return new DonorEligibilityResultDto(
+                IsEligible: false,
+                LastDonationDate: mostRecentDonation,
+                NextEligibleDate: mostRecentDonation?.AddDays(CooldownDays),
+                DaysRemaining: 0,
+                ReasonMessage: "Donor account is currently deactivated.",
+                HasMedicalBlocker: hasMedicalBlocker,
+                IsActive: false
+            );
+        }
+
+        if (hasMedicalBlocker)
+        {
+            return new DonorEligibilityResultDto(
+                IsEligible: false,
+                LastDonationDate: mostRecentDonation,
+                NextEligibleDate: mostRecentDonation?.AddDays(CooldownDays),
+                DaysRemaining: 0,
+                ReasonMessage: "Donor is not eligible to donate due to recorded medical restrictions in profile.",
+                HasMedicalBlocker: true,
+                IsActive: true
+            );
+        }
+
         // Rule 1: Eligible if never donated before
         if (!mostRecentDonation.HasValue)
         {
@@ -50,7 +84,9 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
                 LastDonationDate: null,
                 NextEligibleDate: null,
                 DaysRemaining: 0,
-                ReasonMessage: "Donor is fully eligible to donate blood."
+                ReasonMessage: "Donor is fully eligible to donate blood.",
+                HasMedicalBlocker: false,
+                IsActive: true
             );
         }
 
@@ -65,7 +101,9 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
                 LastDonationDate: mostRecentDonation.Value,
                 NextEligibleDate: nextEligibleDate,
                 DaysRemaining: 0,
-                ReasonMessage: "Donor is eligible to donate blood. 90-day recovery interval has elapsed."
+                ReasonMessage: "Donor is eligible to donate blood. 90-day recovery interval has elapsed.",
+                HasMedicalBlocker: false,
+                IsActive: true
             );
         }
 
@@ -80,7 +118,9 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
             NextEligibleDate: nextEligibleDate,
             DaysRemaining: daysRemaining,
             ReasonMessage: $"Donor is ineligible to donate. A 90-day cooldown period is required between donations. " +
-                           $"{daysRemaining} day(s) remaining until eligible on {nextEligibleDate:yyyy-MM-dd}."
+                           $"{daysRemaining} day(s) remaining until eligible on {nextEligibleDate:yyyy-MM-dd}.",
+            HasMedicalBlocker: false,
+            IsActive: true
         );
     }
 }

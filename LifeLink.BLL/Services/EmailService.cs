@@ -1,3 +1,4 @@
+using System.Net;
 using LifeLink.Core.Common;
 using LifeLink.Core.Interfaces;
 using MailKit.Net.Smtp;
@@ -90,8 +91,9 @@ namespace LifeLink.BLL.Services
 
         public async Task SendPasswordResetCodeAsync(string toEmail, string resetCode, string? recipientName = null, CancellationToken ct = default)
         {
-            var greetingName = string.IsNullOrWhiteSpace(recipientName) ? "Valued Member" : recipientName.Trim();
-            var subject = $"LifeLink - Password Reset Code: {resetCode}";
+            var greetingName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(recipientName) ? "Valued Member" : recipientName.Trim());
+            var encodedCode = WebUtility.HtmlEncode(resetCode);
+            var subject = "LifeLink - Password Reset Code";
 
             var htmlTemplate = $@"<!DOCTYPE html>
 <html lang=""en"">
@@ -125,7 +127,7 @@ namespace LifeLink.BLL.Services
               <!-- OTP Box -->
               <div style=""background: #fff5f5; border: 2px dashed #e53935; border-radius: 10px; padding: 22px; text-align: center; margin: 28px 0;"">
                 <span style=""font-family: 'Courier New', Courier, monospace; font-size: 34px; font-weight: 800; color: #c62828; letter-spacing: 8px; display: inline-block;"">
-                  {resetCode}
+                  {encodedCode}
                 </span>
               </div>
 

@@ -1,8 +1,9 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
 using LifeLink.Core.Exceptions;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.IdentityModel.Tokens;
 
 namespace LifeLink.API.Middleware;
 
@@ -48,12 +49,21 @@ public sealed class GlobalExceptionHandler(
         }
 
         var isDev = environment.IsDevelopment();
+        var isExplicitDomainException = exception is BadRequestException
+                                                or ValidationException
+                                                or NotFoundException
+                                                or ForbiddenException
+                                                or UnauthorizedException
+                                                or UnauthorizedAccessException
+                                                or SecurityTokenException
+                                                or InvalidOperationException
+                                                or ArgumentException;
 
         var problemDetails = new ProblemDetails
         {
             Status = statusCode,
             Title = title,
-            Detail = isDev || statusCode < 500 ? exception.Message : defaultDetail,
+            Detail = isDev || isExplicitDomainException ? exception.Message : defaultDetail,
             Instance = httpContext.Request.Path,
             Type = GetRfcTypeUri(statusCode)
         };
@@ -105,13 +115,13 @@ public sealed class GlobalExceptionHandler(
                 "One or more validation errors occurred."
             ),
 
-            BadRequestException or ArgumentException or ArgumentNullException or InvalidOperationException => (
+            BadRequestException or InvalidOperationException or ArgumentException => (
                 StatusCodes.Status400BadRequest,
                 "Bad Request",
                 "The request cannot be processed due to invalid parameters or business state."
             ),
 
-            UnauthorizedException or UnauthorizedAccessException => (
+            UnauthorizedException or UnauthorizedAccessException or SecurityTokenException => (
                 StatusCodes.Status401Unauthorized,
                 "Unauthorized",
                 "Authentication is required or has failed."

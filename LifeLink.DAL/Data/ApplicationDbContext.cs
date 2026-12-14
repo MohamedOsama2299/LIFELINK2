@@ -65,11 +65,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .HasDefaultValue("Donor");
 
             entity.Property(u => u.NationalId)
-                  .IsRequired()
                   .HasMaxLength(14);
 
             entity.HasIndex(u => u.NationalId)
-                  .IsUnique();
+                  .IsUnique()
+                  .HasFilter("[NationalId] IS NOT NULL AND [IsDeleted] = 0");
+
+            entity.HasIndex(u => u.Email)
+                  .IsUnique()
+                  .HasFilter("[IsDeleted] = 0");
 
             entity.Property(u => u.Gender)
                   .HasConversion<string>()
@@ -77,6 +81,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
             entity.Property(u => u.IsActive)
                   .HasDefaultValue(true);
+
+            entity.Property(u => u.TokenVersion)
+                  .HasDefaultValue(1);
 
             entity.Property(u => u.PasswordResetToken)
                   .HasMaxLength(100);
@@ -127,11 +134,23 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<BloodInventory>(entity =>
+        {
+            entity.HasIndex(bi => new { bi.HospitalId, bi.BloodType })
+                  .IsUnique()
+                  .HasFilter("[IsDeleted] = 0");
+        });
+
         modelBuilder.Entity<BloodBatch>(entity =>
         {
             entity.Property(bb => bb.BloodType)
                   .IsRequired()
                   .HasMaxLength(5);
+
+            // RowVersion maps to SQL Server rowversion / timestamp column
+            entity.Property(bb => bb.RowVersion)
+                  .IsRowVersion()
+                  .IsConcurrencyToken();
 
             entity.HasIndex(bb => new { bb.HospitalId, bb.BloodType, bb.ExpiresAtUtc });
 
@@ -149,6 +168,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.Property(dr => dr.Longitude)
                   .HasPrecision(9, 6);
 
+            // RowVersion maps to SQL Server rowversion / timestamp column
+            entity.Property(dr => dr.RowVersion)
+                  .IsRowVersion()
+                  .IsConcurrencyToken();
+
             // Avoid multiple cascade delete paths in SQL Server
             entity.HasOne(dr => dr.User)
                   .WithMany(u => u.DonationRequests)
@@ -163,6 +187,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<BloodDonation>(entity =>
         {
+            // RowVersion maps to SQL Server rowversion / timestamp column
+            entity.Property(bd => bd.RowVersion)
+                  .IsRowVersion()
+                  .IsConcurrencyToken();
+
             entity.HasOne(bd => bd.DonationRequest)
                   .WithMany(dr => dr.Donations)        // ← wire inverse nav to avoid shadow FK
                   .HasForeignKey(bd => bd.DonationRequestId)
@@ -178,8 +207,21 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .HasForeignKey(bd => bd.AppointmentSlotId)
                   .OnDelete(DeleteBehavior.NoAction);
 
+            entity.HasOne(bd => bd.TargetHospital)
+                  .WithMany()
+                  .HasForeignKey(bd => bd.TargetHospitalId)
+                  .OnDelete(DeleteBehavior.NoAction);
+
             entity.HasIndex(d => d.UserId)
-                  .HasFilter("[Status] = 'Pending'")
+                  .HasFilter("[Status] IN ('Pending', 'Scheduled', 'In-Transit', 'Active') AND [IsDeleted] = 0")
+                  .IsUnique();
+
+            entity.HasIndex(d => d.DonationRequestId)
+                  .HasFilter("[DonationRequestId] IS NOT NULL AND [Status] IN ('Pending', 'Scheduled', 'In-Transit', 'Active') AND [IsDeleted] = 0")
+                  .IsUnique();
+
+            entity.HasIndex(d => d.AppointmentSlotId)
+                  .HasFilter("[AppointmentSlotId] IS NOT NULL AND [IsDeleted] = 0")
                   .IsUnique();
         });
 

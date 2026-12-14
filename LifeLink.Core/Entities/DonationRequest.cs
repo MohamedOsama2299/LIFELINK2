@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace LifeLink.Core.Entities;
 
 /// <summary>
@@ -59,4 +61,7 @@ public class DonationRequest : BaseEntity
 
     // Navigation: donations linked to this request
     public ICollection<BloodDonation> Donations { get; set; } = [];
+
+    [Timestamp]
+    public byte[] RowVersion { get; set; } = [];
 }

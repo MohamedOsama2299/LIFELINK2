@@ -1,3 +1,4 @@
+using System.Data;
 using LifeLink.Core.Common;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
@@ -110,7 +111,7 @@ public class BackgroundJobService(
         var userRepo = unitOfWork.Repository<User>();
         var notificationRepo = unitOfWork.Repository<Notification>();
 
-        var donations = await donationRepo.FindAsync(d => d.Status == "Completed", ct);
+        var donations = await donationRepo.FindAsync(d => d.Status == DonationStatuses.Completed, ct);
         var users = (await userRepo.FindAsync(u => u.IsActive, ct)).ToDictionary(u => u.Id);
 
         var now = DateTime.UtcNow;
@@ -124,10 +125,26 @@ public class BackgroundJobService(
                  n.Title.Contains("Eligible to Donate"),
             ct);
 
-        // Find the latest completed donation per user
-        var latestDonationByDonor = donations
+        // Find the latest completed donation per user, also accounting for User.LastDonationDate (e.g. blood exchanges)
+        var lastDonationByDonorId = donations
             .GroupBy(d => d.UserId)
-            .Select(g => new { UserId = g.Key, LastDonationDate = g.Max(x => x.DonationDate) })
+            .ToDictionary(g => g.Key, g => g.Max(x => x.DonationDate));
+
+        var latestDonationByDonor = users.Values
+            .Select(u =>
+            {
+                DateTime? fromDonations = lastDonationByDonorId.TryGetValue(u.Id, out var dDate) ? dDate : null;
+                DateTime? effective = (fromDonations, u.LastDonationDate) switch
+                {
+                    (not null, not null) => fromDonations.Value > u.LastDonationDate.Value ? fromDonations.Value : u.LastDonationDate.Value,
+                    (not null, null) => fromDonations.Value,
+                    (null, not null) => u.LastDonationDate.Value,
+                    _ => null
+                };
+                return new { UserId = u.Id, LastDonationDate = effective };
+            })
+            .Where(x => x.LastDonationDate.HasValue)
+            .Select(x => new { x.UserId, LastDonationDate = x.LastDonationDate!.Value })
             .ToList();
 
         foreach (var item in latestDonationByDonor)
@@ -268,39 +285,80 @@ public class BackgroundJobService(
 
         using var scope = serviceScopeFactory.CreateScope();
         var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        var inventoryService = scope.ServiceProvider.GetRequiredService<IBloodInventoryService>();
         var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
 
         var batchRepo = unitOfWork.Repository<BloodBatch>();
+        var inventoryRepo = unitOfWork.Repository<BloodInventory>();
         var userRepo = unitOfWork.Repository<User>();
 
         var now = DateTime.UtcNow;
-        var expiredBatches = await batchRepo.FindAsync(
-            b => !b.IsExpired && b.ExpiresAtUtc <= now,
-            ct);
+        IReadOnlyList<BloodBatch> expiredBatches;
 
-        if (expiredBatches.Count == 0)
+        await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        try
         {
-            logger.LogInformation("BackgroundJob: No blood batches expired.");
-            return 0;
+            // Re-read inside the serializable transaction so concurrent batch writes cannot be lost.
+            expiredBatches = await batchRepo.FindAsync(
+                b => !b.IsExpired && b.ExpiresAtUtc <= now,
+                ct);
+
+            if (expiredBatches.Count == 0)
+            {
+                await unitOfWork.CommitTransactionAsync(ct);
+                logger.LogInformation("BackgroundJob: No blood batches expired.");
+                return 0;
+            }
+
+            foreach (var batch in expiredBatches)
+            {
+                batch.IsExpired = true;
+                batchRepo.Update(batch);
+            }
+
+            await unitOfWork.CompleteAsync(ct);
+
+            // Recompute stock from remaining unexpired batches instead of blindly decrementing.
+            var groups = expiredBatches.GroupBy(b => (b.HospitalId, b.BloodType)).ToList();
+            foreach (var group in groups)
+            {
+                var activeTotal = (await batchRepo.FindAsync(
+                        b => b.HospitalId == group.Key.HospitalId &&
+                             b.BloodType == group.Key.BloodType &&
+                             !b.IsExpired &&
+                             b.ExpiresAtUtc > now &&
+                             b.Units > 0,
+                        ct))
+                    .Sum(b => b.Units);
+
+                var stock = await inventoryRepo.FirstOrDefaultAsync(
+                    i => i.HospitalId == group.Key.HospitalId && i.BloodType == group.Key.BloodType,
+                    ct);
+
+                if (stock is null)
+                {
+                    await inventoryRepo.AddAsync(new BloodInventory
+                    {
+                        HospitalId = group.Key.HospitalId,
+                        BloodType = group.Key.BloodType,
+                        UnitsAvailable = activeTotal,
+                        LastUpdated = now
+                    }, ct);
+                }
+                else if (stock.UnitsAvailable != activeTotal)
+                {
+                    stock.UnitsAvailable = activeTotal;
+                    stock.LastUpdated = now;
+                    inventoryRepo.Update(stock);
+                }
+            }
+
+            await unitOfWork.CompleteAsync(ct);
+            await unitOfWork.CommitTransactionAsync(ct);
         }
-
-        foreach (var batch in expiredBatches)
+        catch
         {
-            batch.IsExpired = true;
-            batchRepo.Update(batch);
-        }
-
-        await unitOfWork.CompleteAsync(ct);
-
-        var affectedPairs = expiredBatches
-            .Select(b => (b.HospitalId, b.BloodType))
-            .Distinct()
-            .ToList();
-
-        foreach (var (hospitalId, bloodType) in affectedPairs)
-        {
-            await inventoryService.RecalculateAvailableAsync(hospitalId, bloodType, ct);
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw;
         }
 
         var batchesByHospital = expiredBatches.GroupBy(b => b.HospitalId);

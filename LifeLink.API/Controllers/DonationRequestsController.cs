@@ -1,3 +1,4 @@
+using System.Data;
 using LifeLink.API.Extensions;
 using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
@@ -5,6 +6,7 @@ using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 using LifeLink.BLL.Hubs;
 using Microsoft.AspNetCore.SignalR;
@@ -18,6 +20,7 @@ public class DonationRequestsController(
     IUnitOfWork unitOfWork,
     ILocationService locationService,
     IDonationRequestService donationRequestService,
+    IEligibilityService eligibilityService,
     IHubContext<NotificationHub> hubContext,
     IHubContext<LocationHub> locationHubContext) : ControllerBase
 {
@@ -31,6 +34,7 @@ public class DonationRequestsController(
     /// Set <c>IsExchange = true</c> for a direct hospital blood-bank exchange (excluded from public lists).
     /// </summary>
     [HttpPost]
+    [EnableRateLimiting("request-create-limiter")]
     public async Task<ActionResult<DonationRequestResponseDto>> Create(
         [FromBody] CreateDonationRequestDto dto,
         CancellationToken ct)
@@ -54,14 +58,22 @@ public class DonationRequestsController(
         // Handle optional HospitalId: values <= 0 (e.g. Swagger default 0) are treated as null
         int? targetHospitalId = dto.HospitalId > 0 ? dto.HospitalId : null;
 
-        // If a specific hospital ID is provided, verify it exists to prevent FK violation
+        Hospital? targetHospital = null;
         if (targetHospitalId.HasValue)
         {
-            var hospitalExists = await HospitalRepo.ExistsAsync(targetHospitalId.Value, ct);
-            if (!hospitalExists)
+            targetHospital = await HospitalRepo.GetByIdAsync(targetHospitalId.Value, ct);
+            if (targetHospital is null)
             {
                 return BadRequest(new { message = $"Hospital with ID {targetHospitalId.Value} does not exist." });
             }
+        }
+
+        if (!BloodTypes.IsValid(dto.BloodTypeRequired))
+        {
+            return BadRequest(new
+            {
+                message = $"Invalid blood type '{dto.BloodTypeRequired}'. Accepted values are: {string.Join(", ", BloodTypes.All)}."
+            });
         }
 
         if (!UrgencyLevels.TryNormalize(dto.UrgencyLevel, out var normalizedUrgency))
@@ -72,12 +84,26 @@ public class DonationRequestsController(
             });
         }
 
+        var normalizedBloodType = BloodTypes.Normalize(dto.BloodTypeRequired);
+        var resolvedHospitalName = !string.IsNullOrWhiteSpace(dto.HospitalName)
+            ? dto.HospitalName.Trim()
+            : targetHospital?.Name;
+        var resolvedAddress = !string.IsNullOrWhiteSpace(dto.Address)
+            ? dto.Address.Trim()
+            : (targetHospital?.Address ?? string.Empty);
+        var resolvedPhone = !string.IsNullOrWhiteSpace(dto.ContactPhone)
+            ? dto.ContactPhone.Trim()
+            : targetHospital?.PhoneNumber;
+
         var request = new DonationRequest
         {
             UserId    = currentUserId.Value,
             PatientName = dto.PatientName,
-            BloodType   = dto.BloodTypeRequired,
+            BloodType   = normalizedBloodType,
             HospitalId  = targetHospitalId,
+            HospitalName = resolvedHospitalName,
+            Address     = resolvedAddress,
+            ContactPhone = resolvedPhone,
             UrgencyLevel = normalizedUrgency,
             UnitsNeeded = dto.UnitsNeeded,
             Notes       = dto.Notes,
@@ -91,15 +117,15 @@ public class DonationRequestsController(
         };
 
         await RequestRepo.AddAsync(request, ct);
+        await unitOfWork.CompleteAsync(ct);
 
         // ── Fan-out notifications to nearby matching donors (public requests only) ───
         // Exchange requests are private arrangements — no broadcast.
         if (!request.IsExchange)
         {
             await BroadcastNewRequestNotificationsAsync(request, currentUserId.Value, ct);
+            await unitOfWork.CompleteAsync(ct);
         }
-
-        await unitOfWork.CompleteAsync(ct);
 
         var response = MapToResponseDto(request);
         return CreatedAtAction(nameof(GetById), new { id = request.Id }, response);
@@ -113,8 +139,12 @@ public class DonationRequestsController(
     [HttpGet]
     public async Task<ActionResult<IEnumerable<DonationRequestResponseDto>>> GetAllActive(CancellationToken ct)
     {
+        var now = DateTime.UtcNow;
         var requests = await RequestRepo.FindAsync(
-            dr => !dr.IsFulfilled && !dr.IsCancelled && !dr.IsExchange,
+            dr => !dr.IsFulfilled &&
+                  !dr.IsCancelled &&
+                  !dr.IsExchange &&
+                  (!dr.ExpiresAt.HasValue || dr.ExpiresAt.Value > now),
             ct);
 
         return Ok(requests.Select(MapToResponseDto));
@@ -184,6 +214,11 @@ public class DonationRequestsController(
             return Forbid();
         }
 
+        if (request.IsCancelled)
+        {
+            return BadRequest(new { message = $"Donation request with ID {id} has been cancelled and cannot be fulfilled." });
+        }
+
         if (request.IsFulfilled)
         {
             return BadRequest(new { message = $"Donation request with ID {id} is already fulfilled." });
@@ -191,6 +226,7 @@ public class DonationRequestsController(
 
         request.IsFulfilled = true;
         request.Status = "Fulfilled";
+        request.CompletedAt = DateTime.UtcNow;
 
         RequestRepo.Update(request);
         await unitOfWork.CompleteAsync(ct);
@@ -231,11 +267,13 @@ public class DonationRequestsController(
 
         var effectiveRadius = radiusKm ?? maxDistanceKm ?? 50.0;
 
-        // Pull only public, active requests — IsExchange excluded here
+        // Pull only public, active, non-expired requests — IsExchange excluded here
+        var now = DateTime.UtcNow;
         var requests = await RequestRepo.FindAsync(
             dr => !dr.IsFulfilled &&
                   !dr.IsCancelled &&
                   !dr.IsExchange &&
+                  (!dr.ExpiresAt.HasValue || dr.ExpiresAt.Value > now) &&
                   (string.IsNullOrEmpty(bloodType) || dr.BloodType == bloodType),
             ct);
 
@@ -331,10 +369,14 @@ public class DonationRequestsController(
         request.Status      = "Cancelled";
         RequestRepo.Update(request);
 
-        // ── 2. Cascade to all linked "Scheduled" donations ──────────────────────────
+        // ── 2. Cascade to all linked active donations ───────────────────────────────
         var donationRepo      = unitOfWork.Repository<BloodDonation>();
         var affectedDonations = await donationRepo.FindAsync(
-            d => d.DonationRequestId == id && d.Status == "Scheduled",
+            d => d.DonationRequestId == id &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Active),
             ct);
 
         const string cancellationNote =
@@ -380,9 +422,7 @@ public class DonationRequestsController(
     /// </list>
     /// </para>
     /// </summary>
-    [HttpPost("requests/{requestId:int}/cancel")]
     [HttpPost("{requestId:int}/staff-cancel")]
-    [HttpPost("/api/requests/{requestId:int}/cancel")]
     [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [ProducesResponseType(typeof(CancelRequestResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -401,33 +441,14 @@ public class DonationRequestsController(
         var callerHospitalId = User.GetHospitalId();
         var isAdmin = User.IsAdmin();
 
-        try
-        {
-            var result = await donationRequestService.CancelRequestAsync(
-                requestId,
-                dto,
-                callerHospitalId,
-                isAdmin,
-                ct);
+        var result = await donationRequestService.CancelRequestAsync(
+            requestId,
+            dto,
+            callerHospitalId,
+            isAdmin,
+            ct);
 
-            return Ok(result);
-        }
-        catch (KeyNotFoundException ex)
-        {
-            return NotFound(new { message = ex.Message });
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        return Ok(result);
     }
 
     /// <summary>
@@ -503,111 +524,153 @@ public class DonationRequestsController(
 
         if (dto.Accepts)
         {
-            // Validate medical history blockers
-            if (!string.IsNullOrWhiteSpace(donor.MedicalHistory) &&
-                (donor.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) ||
-                 donor.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) ||
-                 donor.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) ||
-                 donor.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) ||
-                 donor.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase)))
+            // Enforce centralized eligibility (IsActive, MedicalHistory, 90-day cooldown)
+            var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
+            if (!eligibility.IsEligible)
             {
-                return BadRequest(new { message = "Donor is not eligible to donate due to recorded medical restrictions in profile." });
-            }
-
-            // Enforce 90-day cooldown period between completed donations
-            var previousDonations = await donationRepo.FindAsync(
-                d => d.UserId == currentUserId.Value && d.Status == "Completed",
-                ct);
-
-            var lastCompletedDonation = previousDonations.OrderByDescending(d => d.DonationDate).FirstOrDefault();
-            if (lastCompletedDonation is not null)
-            {
-                var daysSinceLast = (now - lastCompletedDonation.DonationDate).TotalDays;
-                if (daysSinceLast < 90.0)
+                return BadRequest(new
                 {
-                    var daysRemaining = (int)Math.Ceiling(90.0 - daysSinceLast);
-                    var nextEligible = lastCompletedDonation.DonationDate.AddDays(90);
-                    return BadRequest(new
-                    {
-                        message = $"Donor is not eligible to donate. A minimum 90-day recovery period is required between donations. You will be eligible again on {nextEligible:yyyy-MM-dd} ({daysRemaining} days remaining).",
-                        nextEligibleDate = nextEligible,
-                        daysRemaining = daysRemaining
-                    });
-                }
+                    message = eligibility.ReasonMessage,
+                    nextEligibleDate = eligibility.NextEligibleDate,
+                    daysRemaining = eligibility.DaysRemaining
+                });
             }
 
-            // Guard against duplicate active acceptance by the same donor
-            var existingScheduled = await donationRepo.FirstOrDefaultAsync(
-                d => d.DonationRequestId == id && d.UserId == currentUserId.Value && d.Status == "Scheduled",
+            // Enforce RBC blood-type compatibility between donor and request
+            if (!BloodTypes.IsValid(donor.BloodType) || !BloodCompatibility.IsRbcCompatible(donor.BloodType, request.BloodType))
+            {
+                return BadRequest(new
+                {
+                    message = $"Donor blood type '{donor.BloodType}' is not compatible with requested blood type '{request.BloodType}'."
+                });
+            }
+
+            // Prevent a second donor from accepting an already-accepted / in-transit request
+            if (string.Equals(request.Status, "Accepted", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Status, "In-Transit", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = $"Donation request #{id} has already been accepted by a donor." });
+            }
+
+            var existingActiveForRequest = await donationRepo.FirstOrDefaultAsync(
+                d => d.DonationRequestId == id &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
                 ct);
-            if (existingScheduled is not null)
+            if (existingActiveForRequest is not null)
             {
-                return BadRequest(new { message = $"You have already accepted donation request #{id}." });
+                return BadRequest(new { message = $"Donation request #{id} already has an active donor." });
             }
 
-            // Update request status to Accepted
-            request.Status = "Accepted";
-            RequestRepo.Update(request);
-
-            // Create a scheduled BloodDonation record for the accepting donor
-            var donation = new BloodDonation
+            // Prevent donor from holding multiple simultaneous active donations
+            var existingActiveForDonor = await donationRepo.FirstOrDefaultAsync(
+                d => d.UserId == currentUserId.Value &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
+                ct);
+            if (existingActiveForDonor is not null)
             {
-                UserId            = currentUserId.Value,
-                DonationRequestId = request.Id,
-                BloodType         = !string.IsNullOrEmpty(donor.BloodType) ? donor.BloodType : request.BloodType,
-                UnitsDonated      = 1,
-                DonationDate      = now,
-                Status            = "Scheduled",
-                Notes             = !string.IsNullOrWhiteSpace(dto.Notes)
-                    ? dto.Notes
-                    : $"Accepted by donor {donor.FullName} ({donor.BloodType})."
-            };
-            await donationRepo.AddAsync(donation, ct);
+                return BadRequest(new { message = "You already have an active donation awaiting completion." });
+            }
 
-            // Notify the requester
-            var requesterNotification = new Notification
-            {
-                UserId    = request.UserId,
-                Title     = $"Donation request #{request.Id} accepted",
-                Message   = $"Donor {donor.FullName} ({donor.BloodType}) has accepted your donation request for {request.PatientName}." +
-                            (!string.IsNullOrWhiteSpace(dto.Notes) ? $" Notes: {dto.Notes}" : string.Empty),
-                CreatedAt = now,
-                IsRead    = false
-            };
-            await NotificationRepo.AddAsync(requesterNotification, ct);
-
-            await unitOfWork.CompleteAsync(ct);
-
-            // Push SignalR notification to requester
+            // Serialize donor acceptance so two donors cannot accept the same request concurrently.
+            await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             try
             {
-                await hubContext.Clients.User(request.UserId.ToString())
-                    .SendAsync("ReceiveNotification", requesterNotification.Title, requesterNotification.Message, ct);
+                // Re-check the decisive shared state inside the transaction.
+                var requestInTransaction = await RequestRepo.GetByIdAsync(id, ct)
+                    ?? throw new InvalidOperationException($"Donation request #{id} no longer exists.");
+                if (requestInTransaction.IsCancelled || requestInTransaction.IsFulfilled ||
+                    string.Equals(requestInTransaction.Status, "Accepted", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(requestInTransaction.Status, "In-Transit", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Donation request #{id} is no longer available for acceptance.");
+                }
+
+                var activeForRequestInTransaction = await donationRepo.FirstOrDefaultAsync(
+                    d => d.DonationRequestId == id &&
+                         (d.Status == DonationStatuses.Pending ||
+                          d.Status == DonationStatuses.Scheduled ||
+                          d.Status == DonationStatuses.InTransit ||
+                          d.Status == DonationStatuses.Active),
+                    ct);
+                if (activeForRequestInTransaction is not null)
+                {
+                    throw new InvalidOperationException($"Donation request #{id} already has an active donor.");
+                }
+
+                // Update request status to Accepted
+                requestInTransaction.Status = "Accepted";
+                RequestRepo.Update(requestInTransaction);
+
+                // Create a scheduled BloodDonation record for the accepting donor.
+                // TargetHospitalId binds this donation to the hospital that may complete it.
+                var donation = new BloodDonation
+                {
+                    UserId            = currentUserId.Value,
+                    DonationRequestId = requestInTransaction.Id,
+                    BloodType         = BloodTypes.Normalize(donor.BloodType),
+                    UnitsDonated      = 1,
+                    DonationDate      = now,
+                    Status            = DonationStatuses.Scheduled,
+                    TargetHospitalId  = requestInTransaction.HospitalId,
+                    Notes             = !string.IsNullOrWhiteSpace(dto.Notes)
+                        ? dto.Notes
+                        : $"Accepted by donor {donor.FullName} ({donor.BloodType})."
+                };
+                await donationRepo.AddAsync(donation, ct);
+
+                // Notify the requester
+                var requesterNotification = new Notification
+                {
+                    UserId    = requestInTransaction.UserId,
+                    Title     = $"Donation request #{requestInTransaction.Id} accepted",
+                    Message   = $"Donor {donor.FullName} ({donor.BloodType}) has accepted your donation request for {requestInTransaction.PatientName}." +
+                                (!string.IsNullOrWhiteSpace(dto.Notes) ? $" Notes: {dto.Notes}" : string.Empty),
+                    CreatedAt = now,
+                    IsRead    = false
+                };
+                await NotificationRepo.AddAsync(requesterNotification, ct);
+
+                await unitOfWork.CompleteAsync(ct);
+                await unitOfWork.CommitTransactionAsync(ct);
+
+                // Push SignalR notification to requester
+                try
+                {
+                    await hubContext.Clients.User(requestInTransaction.UserId.ToString())
+                        .SendAsync("ReceiveNotification", requesterNotification.Title, requesterNotification.Message, ct);
+                }
+                catch
+                {
+                    // Non-critical: SignalR push is best-effort
+                }
+
+                var result = new DonorResponseResultDto(
+                    RequestId: requestInTransaction.Id,
+                    DonorId: currentUserId.Value,
+                    Status: "Accepted",
+                    Message: $"You have successfully accepted donation request #{requestInTransaction.Id} for {requestInTransaction.PatientName}.",
+                    ScheduledDonationId: donation.Id,
+                    RespondedAt: now,
+                    Request: MapToResponseDto(requestInTransaction)
+                );
+
+                return Ok(result);
             }
             catch
             {
-                // Non-critical: SignalR push is best-effort
+                await unitOfWork.RollbackTransactionAsync(ct);
+                throw;
             }
-
-            var result = new DonorResponseResultDto(
-                RequestId: request.Id,
-                DonorId: currentUserId.Value,
-                Status: "Accepted",
-                Message: $"You have successfully accepted donation request #{request.Id} for {request.PatientName}.",
-                ScheduledDonationId: donation.Id,
-                RespondedAt: now,
-                Request: MapToResponseDto(request)
-            );
-
-            return Ok(result);
         }
         else
         {
-            // Update request status to Rejected
-            request.Status = "Rejected";
-            RequestRepo.Update(request);
-
-            // Notify the requester
+            // Per-donor decline: notify requester without mutating shared request.Status
             var requesterNotification = new Notification
             {
                 UserId    = request.UserId,
@@ -719,7 +782,12 @@ public class DonationRequestsController(
         // Verify the donor has accepted this donation request
         var donationRepo = unitOfWork.Repository<BloodDonation>();
         var donation = await donationRepo.FirstOrDefaultAsync(
-            d => d.DonationRequestId == id && d.UserId == currentUserId.Value && (d.Status == "Scheduled" || d.Status == "Completed"),
+            d => d.DonationRequestId == id &&
+                 d.UserId == currentUserId.Value &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Completed),
             ct);
 
         if (donation is null)
@@ -853,9 +921,16 @@ public class DonationRequestsController(
     [HttpGet("{id:int}/live-location")]
     [ProducesResponseType(typeof(LiveLocationNavigationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<LiveLocationNavigationDto>> GetLiveLocation(int id, CancellationToken ct)
     {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
         var request = await RequestRepo.GetByIdAsync(id, ct);
         if (request is null)
         {
@@ -864,12 +939,24 @@ public class DonationRequestsController(
 
         var donationRepo = unitOfWork.Repository<BloodDonation>();
         var donation = await donationRepo.FirstOrDefaultAsync(
-            d => d.DonationRequestId == id && (d.Status == "Scheduled" || d.Status == "Completed"),
+            d => d.DonationRequestId == id &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Completed),
             ct);
 
         if (donation is null)
         {
             return BadRequest(new { message = $"Donation request #{id} does not have an active accepted donor." });
+        }
+
+        var isRequester = request.UserId == currentUserId.Value;
+        var isAssignedDonor = donation.UserId == currentUserId.Value;
+        var isAssignedHospital = User.IsHospitalStaff() && request.HospitalId.HasValue && request.HospitalId.Value == User.GetHospitalId();
+        if (!User.IsAdmin() && !isRequester && !isAssignedDonor && !isAssignedHospital)
+        {
+            return Forbid();
         }
 
         var donor = await UserRepo.GetByIdAsync(donation.UserId, ct);
@@ -878,11 +965,78 @@ public class DonationRequestsController(
             return BadRequest(new { message = "Donor location is currently unavailable." });
         }
 
-        return await ShareLiveLocation(id, new DonorLiveLocationUpdateDto(
-            Latitude: donor.Latitude,
-            Longitude: donor.Longitude,
-            IsSharingActive: true
-        ), ct);
+        decimal destLat;
+        decimal destLng;
+        string destName;
+        string destAddress;
+        string? destPhone = null;
+        int? destinationHospitalId = null;
+
+        if (request.HospitalId.HasValue && request.HospitalId.Value > 0)
+        {
+            var hospital = await HospitalRepo.GetByIdAsync(request.HospitalId.Value, ct);
+            if (hospital is not null)
+            {
+                destinationHospitalId = hospital.Id;
+                destName = hospital.Name;
+                destAddress = hospital.Address;
+                destPhone = hospital.PhoneNumber;
+                destLat = (decimal)hospital.Latitude;
+                destLng = (decimal)hospital.Longitude;
+            }
+            else
+            {
+                destName = !string.IsNullOrWhiteSpace(request.HospitalName) ? request.HospitalName : "Assigned Medical Center";
+                destAddress = request.Address;
+                destPhone = request.ContactPhone;
+                destLat = request.Latitude;
+                destLng = request.Longitude;
+            }
+        }
+        else
+        {
+            destName = !string.IsNullOrWhiteSpace(request.HospitalName) ? request.HospitalName : "Assigned Medical Center";
+            destAddress = request.Address;
+            destPhone = request.ContactPhone;
+            destLat = request.Latitude;
+            destLng = request.Longitude;
+        }
+
+        var distanceKm = locationService.CalculateDistanceInKm(donor.Latitude.Value, donor.Longitude.Value, destLat, destLng);
+        var travelMinutes = (int)Math.Max(1, Math.Ceiling(distanceKm / 30.0 * 60.0));
+        var gmapsUrl = $"https://www.google.com/maps/dir/?api=1&origin={donor.Latitude.Value},{donor.Longitude.Value}&destination={destLat},{destLng}&travelmode=driving";
+        var appleMapsUrl = $"https://maps.apple.com/?saddr={donor.Latitude.Value},{donor.Longitude.Value}&daddr={destLat},{destLng}&dirflg=d";
+        var geoUri = $"geo:{destLat},{destLng}?q={destLat},{destLng}({Uri.EscapeDataString(destName)})";
+
+        var liveData = new LiveLocationNavigationDto(
+            RequestId: request.Id,
+            DonationId: donation.Id,
+            DonorId: donor.Id,
+            DonorName: donor.FullName,
+            DonorBloodType: donor.BloodType,
+            IsSharingActive: string.Equals(request.Status, "In-Transit", StringComparison.OrdinalIgnoreCase),
+            DonorLatitude: donor.Latitude.Value,
+            DonorLongitude: donor.Longitude.Value,
+            Heading: null,
+            SpeedKmh: null,
+            Destination: new DestinationHospitalDto(
+                HospitalId: destinationHospitalId,
+                Name: destName,
+                Address: destAddress,
+                PhoneNumber: destPhone,
+                Latitude: destLat,
+                Longitude: destLng
+            ),
+            DistanceKm: distanceKm,
+            EstimatedTravelMinutes: travelMinutes,
+            GoogleMapsUrl: gmapsUrl,
+            AppleMapsUrl: appleMapsUrl,
+            GeoUri: geoUri,
+            SharedAtUtc: DateTime.UtcNow,
+            StatusMessage: $"Heading to {destName} ({distanceKm:F1} km away, ~{travelMinutes} min)."
+        );
+
+        return Ok(liveData);
     }
 
     /// <summary>
@@ -892,9 +1046,7 @@ public class DonationRequestsController(
     /// <param name="requestId">Donation request identifier.</param>
     /// <param name="dto">GPS location coordinates (Latitude and Longitude).</param>
     /// <param name="ct">Cancellation token.</param>
-    [HttpPost("requests/{requestId:int}/location")]
     [HttpPost("{requestId:int}/location")]
-    [HttpPost("/api/requests/{requestId:int}/location")]
     [ProducesResponseType(typeof(LocationUpdateResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -925,7 +1077,10 @@ public class DonationRequestsController(
         var donationRepo = unitOfWork.Repository<BloodDonation>();
         var donation = await donationRepo.FirstOrDefaultAsync(
             d => d.DonationRequestId == requestId && d.UserId == currentUserId.Value &&
-                 (d.Status == "Scheduled" || d.Status == "Completed"),
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Completed),
             ct);
 
         if (donation is null)
@@ -1077,9 +1232,7 @@ public class DonationRequestsController(
     /// <param name="requestId">Unique donation request identifier.</param>
     /// <param name="dto">Completion payload with units donated and optional notes.</param>
     /// <param name="ct">Cancellation token.</param>
-    [HttpPost("requests/{requestId:int}/complete")]
     [HttpPost("{requestId:int}/complete")]
-    [HttpPost("/api/requests/{requestId:int}/complete")]
     [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [ProducesResponseType(typeof(CompleteDonationResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -1099,32 +1252,13 @@ public class DonationRequestsController(
         var callerHospitalId = User.GetHospitalId();
         var isAdmin = User.IsAdmin();
 
-        try
-        {
-            var result = await donationRequestService.CompleteDonationAsync(
-                requestId,
-                dto,
-                callerHospitalId,
-                isAdmin,
-                ct);
+        var result = await donationRequestService.CompleteDonationAsync(
+            requestId,
+            dto,
+            callerHospitalId,
+            isAdmin,
+            ct);
 
-            return Ok(result);
-        }
-        catch (KeyNotFoundException ex)
-        {
-            return NotFound(new { message = ex.Message });
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        return Ok(result);
     }
 }

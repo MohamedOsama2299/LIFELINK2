@@ -27,16 +27,13 @@ public class HangfireAdminAuthorizationFilter : IDashboardAuthorizationFilter
             return user.IsInRole(AppRoles.Admin) || user.IsAdmin();
         }
 
-        // Support token passed via query string or Authorization header when not already authenticated
-        var token = httpContext.Request.Query["access_token"].ToString();
-        if (string.IsNullOrWhiteSpace(token))
+        // Support token passed via Authorization header when not already authenticated
+        string? token = null;
+        string? authHeader = httpContext.Request.Headers.Authorization;
+        if (!string.IsNullOrWhiteSpace(authHeader) &&
+            authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
-            string? authHeader = httpContext.Request.Headers.Authorization;
-            if (!string.IsNullOrWhiteSpace(authHeader) &&
-                authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            {
-                token = authHeader["Bearer ".Length..].Trim();
-            }
+            token = authHeader["Bearer ".Length..].Trim();
         }
 
         if (string.IsNullOrWhiteSpace(token))

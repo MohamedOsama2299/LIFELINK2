@@ -367,21 +367,38 @@ public class AiChatService(
                         return JsonSerializer.Serialize(new { error = "location_unavailable" }, CompactJsonOptions);
                     }
 
+                    var caller = await unitOfWork.Repository<User>().GetByIdAsync(userId, ct);
+                    var isPrivileged = caller is not null &&
+                        (AppRoles.IsHospitalRole(caller.Role) ||
+                         string.Equals(caller.Role, AppRoles.Admin, StringComparison.OrdinalIgnoreCase));
+
                     var hospitals = await aiAgentService.GetNearestHospitalsAsync(
                         new NearestHospitalQueryDto(lat.Value, lon.Value, BloodTypes.Normalize(bloodType!)),
                         ct);
 
-                    var top5 = hospitals.Take(5).Select(h => new
+                    if (isPrivileged)
+                    {
+                        var top5Privileged = hospitals.Take(5).Select(h => new
+                        {
+                            id = h.HospitalId,
+                            name = h.Name,
+                            address = h.Address,
+                            phoneNumber = h.PhoneNumber,
+                            distanceKm = h.DistanceKm,
+                            unitsAvailable = h.UnitsAvailable
+                        });
+                        return JsonSerializer.Serialize(top5Privileged, CompactJsonOptions);
+                    }
+
+                    var top5Redacted = hospitals.Take(5).Select(h => new
                     {
                         id = h.HospitalId,
                         name = h.Name,
-                        address = h.Address,
-                        phoneNumber = h.PhoneNumber,
                         distanceKm = h.DistanceKm,
-                        unitsAvailable = h.UnitsAvailable
+                        hasStock = h.UnitsAvailable > 0
                     });
 
-                    return JsonSerializer.Serialize(top5, CompactJsonOptions);
+                    return JsonSerializer.Serialize(top5Redacted, CompactJsonOptions);
                 }
 
                 case "check_emergency_inventory":
@@ -402,27 +419,51 @@ public class AiChatService(
                     var requestedBags = TryGetInt(args, "requestedBags") ?? 1;
                     if (requestedBags < 1) requestedBags = 1;
 
+                    var caller = await unitOfWork.Repository<User>().GetByIdAsync(userId, ct);
+                    var isPrivileged = caller is not null &&
+                        (AppRoles.IsHospitalRole(caller.Role) ||
+                         string.Equals(caller.Role, AppRoles.Admin, StringComparison.OrdinalIgnoreCase));
+
                     var inventory = await aiAgentService.CheckEmergencyInventoryAsync(
                         new EmergencyInventoryQueryDto(lat.Value, lon.Value, BloodTypes.Normalize(bloodType!), requestedBags),
                         ct);
 
-                    var top5 = inventory.NearbyHospitals.Take(5).Select(h => new
+                    if (isPrivileged)
+                    {
+                        var top5Privileged = inventory.NearbyHospitals.Take(5).Select(h => new
+                        {
+                            id = h.HospitalId,
+                            name = h.HospitalName,
+                            address = h.Address,
+                            phoneNumber = h.PhoneNumber,
+                            distanceKm = h.DistanceKm,
+                            unitsAvailable = h.UnitsAvailable
+                        });
+
+                        return JsonSerializer.Serialize(new
+                        {
+                            bloodType = inventory.BloodType,
+                            requestedBags = inventory.RequestedBags,
+                            totalUnitsAvailableNearby = inventory.TotalUnitsAvailableNearby,
+                            canFulfillFromSingleHospital = inventory.CanFulfillFromSingleHospital,
+                            hospitals = top5Privileged
+                        }, CompactJsonOptions);
+                    }
+
+                    var top5Redacted = inventory.NearbyHospitals.Take(5).Select(h => new
                     {
                         id = h.HospitalId,
                         name = h.HospitalName,
-                        address = h.Address,
-                        phoneNumber = h.PhoneNumber,
                         distanceKm = h.DistanceKm,
-                        unitsAvailable = h.UnitsAvailable
+                        canFulfillRequest = h.CanFulfillRequest
                     });
 
                     return JsonSerializer.Serialize(new
                     {
                         bloodType = inventory.BloodType,
                         requestedBags = inventory.RequestedBags,
-                        totalUnitsAvailableNearby = inventory.TotalUnitsAvailableNearby,
                         canFulfillFromSingleHospital = inventory.CanFulfillFromSingleHospital,
-                        hospitals = top5
+                        hospitals = top5Redacted
                     }, CompactJsonOptions);
                 }
 

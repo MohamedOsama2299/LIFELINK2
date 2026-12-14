@@ -72,7 +72,7 @@ public class NotificationService(
                  (string.IsNullOrEmpty(request.BloodType) || u.BloodType == request.BloodType),
             ct);
 
-        var notifiedCount = 0;
+        var notifications = new List<Notification>();
         var alertTitle = $"URGENT: Blood Type {request.BloodType} Needed!";
 
         foreach (var donor in allDonors)
@@ -89,17 +89,14 @@ public class NotificationService(
             {
                 var alertMessage = $"Urgent request for {request.PatientName} ({request.UnitsNeeded} units of {request.BloodType}) located {distance:F1} km away at {request.HospitalName ?? request.Address}. Urgency: {request.UrgencyLevel}.";
 
-                var notification = new Notification
+                notifications.Add(new Notification
                 {
                     UserId = donor.Id,
                     Title = alertTitle,
                     Message = alertMessage,
                     IsRead = false,
                     CreatedAt = DateTime.UtcNow
-                };
-
-                await NotificationRepo.AddAsync(notification, ct);
-                notifiedCount++;
+                });
 
                 // Real-time SignalR push
                 var payload = new
@@ -135,11 +132,12 @@ public class NotificationService(
         await hubContext.Clients.Group("urgent-requests").SendAsync("UrgentBloodRequestAlert", broadcastPayload, ct);
         await hubContext.Clients.Group($"blood_{request.BloodType.ToUpperInvariant()}").SendAsync("UrgentBloodRequestAlert", broadcastPayload, ct);
 
-        if (notifiedCount > 0)
+        if (notifications.Count > 0)
         {
+            await NotificationRepo.AddRangeAsync(notifications, ct);
             await unitOfWork.CompleteAsync(ct);
         }
 
-        return notifiedCount;
+        return notifications.Count;
     }
 }

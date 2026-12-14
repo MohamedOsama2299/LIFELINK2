@@ -41,7 +41,7 @@ public class AuthService(
             throw new InvalidOperationException($"A user with email '{dto.Email}' already exists.");
         }
 
-        var normalizedNationalId = dto.NationalId?.Trim() ?? string.Empty;
+        var normalizedNationalId = dto.NationalId?.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedNationalId))
         {
             var existingNationalId = await UserRepo.FindAsync(u => u.NationalId == normalizedNationalId, ct);
@@ -51,14 +51,19 @@ public class AuthService(
             }
         }
 
+        if (!BloodTypes.IsValid(dto.BloodType))
+        {
+            throw new ArgumentException($"Invalid blood type '{dto.BloodType}'.");
+        }
+
         var user = new User
         {
             FullName = dto.FullName.Trim(),
             Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber.Trim(),
-            BloodType = dto.BloodType.Trim().ToUpperInvariant(),
+            BloodType = BloodTypes.Normalize(dto.BloodType),
             Gender = dto.Gender,
-            NationalId = normalizedNationalId,
+            NationalId = string.IsNullOrWhiteSpace(normalizedNationalId) ? null : normalizedNationalId,
             DateOfBirth = dto.DateOfBirth,
             Latitude = dto.Latitude,
             Longitude = dto.Longitude,
@@ -131,6 +136,11 @@ public class AuthService(
             throw new UnauthorizedAccessException("This account has been deactivated.");
         }
 
+        if (user.IsRefreshTokenRevoked)
+        {
+            throw new SecurityTokenException("Refresh token has been revoked. Please log in again.");
+        }
+
         // Rehash password if algorithm upgraded
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
         {
@@ -162,6 +172,8 @@ public class AuthService(
         user.PasswordResetToken = resetCode;
         user.PasswordResetTokenExpiresAt = DateTime.UtcNow.AddMinutes(15);
         user.UpdatedAt = DateTime.UtcNow;
+
+        memoryCache.Remove(GetResetAttemptsCacheKey(normalizedEmail));
 
         UserRepo.Update(user);
         await unitOfWork.CompleteAsync(ct);
@@ -241,7 +253,21 @@ public class AuthService(
         user.IsRefreshTokenRevoked = true;
         user.RefreshToken = null;
         user.RefreshTokenExpiryTime = null;
+        var previousTokenVersion = user.TokenVersion;
+        user.TokenVersion++;
         user.UpdatedAt = DateTime.UtcNow;
+        memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
+
+        var activeTokens = await RefreshTokenRepo.FindAsync(
+            rt => rt.UserId == user.Id && rt.RevokedAt == null,
+            ct);
+        foreach (var activeToken in activeTokens)
+        {
+            activeToken.RevokedAt = DateTime.UtcNow;
+            activeToken.ReasonRevoked = "Revoked on password reset";
+            activeToken.UpdatedAt = DateTime.UtcNow;
+            RefreshTokenRepo.Update(activeToken);
+        }
 
         UserRepo.Update(user);
         await unitOfWork.CompleteAsync(ct);
@@ -298,6 +324,13 @@ public class AuthService(
             throw new SecurityTokenException("Refresh token does not belong to user.");
         }
 
+        var jtiClaim = principal.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+        if (!string.IsNullOrEmpty(refreshToken.JwtId) &&
+            !string.Equals(refreshToken.JwtId, jtiClaim, StringComparison.Ordinal))
+        {
+            throw new SecurityTokenException("Access token does not match refresh token.");
+        }
+
         // If the token is already revoked, potential token reuse/theft!
         if (refreshToken.IsRevoked)
         {
@@ -330,6 +363,11 @@ public class AuthService(
         if (!user.IsActive)
         {
             throw new UnauthorizedAccessException("This account has been deactivated.");
+        }
+
+        if (user.IsRefreshTokenRevoked)
+        {
+            throw new SecurityTokenException("Refresh token has been revoked. Please log in again.");
         }
 
         // Generate new Access Token + JTI
@@ -405,11 +443,17 @@ public class AuthService(
 
         // Keep User entity fields in sync
         var user = await UserRepo.GetByIdAsync(token.UserId, ct);
-        if (user != null && user.RefreshToken == token.Token)
+        if (user != null)
         {
-            user.IsRefreshTokenRevoked = true;
+            var previousTokenVersion = user.TokenVersion;
+            user.TokenVersion++;
+            if (user.RefreshToken == token.Token)
+            {
+                user.IsRefreshTokenRevoked = true;
+            }
             user.UpdatedAt = DateTime.UtcNow;
             UserRepo.Update(user);
+            memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
         }
 
         await unitOfWork.CompleteAsync(ct);
@@ -424,14 +468,10 @@ public class AuthService(
         {
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
-            new(JwtRegisteredClaimNames.Email, user.Email),
-            new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Name, user.FullName),
             new(ClaimTypes.Role, role),
             new("role", role),
-            new("blood_type", user.BloodType),
-            new("national_id", user.NationalId),
-            new("gender", user.Gender.ToString()),
+            new("token_version", user.TokenVersion.ToString()),
             new(JwtRegisteredClaimNames.Jti, jti)
         };
 

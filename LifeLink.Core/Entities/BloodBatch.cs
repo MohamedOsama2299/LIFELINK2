@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace LifeLink.Core.Entities;
 
 /// <summary>
@@ -14,4 +16,7 @@ public class BloodBatch : BaseEntity
     public DateTime ExpiresAtUtc { get; set; }
     public bool IsExpired { get; set; }
     public string? Notes { get; set; }
+
+    [Timestamp]
+    public byte[] RowVersion { get; set; } = [];
 }

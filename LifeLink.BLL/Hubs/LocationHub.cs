@@ -29,28 +29,10 @@ public class LocationHub : Hub
     /// <param name="longitude">Current donor longitude.</param>
     public async Task SendLocation(string requestId, double latitude, double longitude)
     {
-        var groupName = GetGroupName(requestId);
-        await Clients.Group(groupName).SendAsync("ReceiveLocation", requestId, latitude, longitude);
-    }
-
-    /// <summary>
-    /// Subscribes the caller connection to the live tracking group for a donation request.
-    /// Validates that the caller is the requester, the assigned donor, or has Hospital/Admin role.
-    /// </summary>
-    /// <param name="requestId">Donation request identifier.</param>
-    public async Task JoinTrackingGroup(string requestId)
-    {
         var user = Context.User;
-        if (user == null || !user.Identity?.IsAuthenticated == true)
+        if (user == null || user.Identity?.IsAuthenticated != true)
         {
             throw new HubException("Unauthorized: Authentication required.");
-        }
-
-        // Admin and Hospital staff users are allowed to monitor tracking
-        if (user.IsInRole(AppRoles.Admin) || user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin))
-        {
-            await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
-            return;
         }
 
         if (!int.TryParse(requestId, out var reqId))
@@ -67,9 +49,81 @@ public class LocationHub : Hub
             throw new HubException("Unauthorized: Invalid user identifier.");
         }
 
-        // Check if caller is the requester
+        var donation = await _unitOfWork.Repository<BloodDonation>().FirstOrDefaultAsync(d =>
+            d.DonationRequestId == reqId &&
+            d.UserId == currentUserId &&
+            (d.Status == DonationStatuses.Pending ||
+             d.Status == DonationStatuses.Scheduled ||
+             d.Status == DonationStatuses.InTransit ||
+             d.Status == DonationStatuses.Active));
+
+        if (donation == null && !user.IsInRole(AppRoles.Admin))
+        {
+            throw new HubException("Unauthorized: Only the assigned donor may broadcast live location for this request.");
+        }
+
+        var groupName = GetGroupName(requestId);
+        await Clients.Group(groupName).SendAsync("ReceiveLocation", requestId, latitude, longitude);
+    }
+
+    /// <summary>
+    /// Subscribes the caller connection to the live tracking group for a donation request.
+    /// Validates that the caller is the requester, the assigned donor, or authorized hospital/Admin staff.
+    /// </summary>
+    /// <param name="requestId">Donation request identifier.</param>
+    public async Task JoinTrackingGroup(string requestId)
+    {
+        var user = Context.User;
+        if (user == null || !user.Identity?.IsAuthenticated == true)
+        {
+            throw new HubException("Unauthorized: Authentication required.");
+        }
+
+        if (!int.TryParse(requestId, out var reqId))
+        {
+            throw new HubException("Invalid request ID format.");
+        }
+
+        // Admin users may monitor any tracking group
+        if (user.IsInRole(AppRoles.Admin))
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+            return;
+        }
+
         var request = await _unitOfWork.Repository<DonationRequest>().GetByIdAsync(reqId);
-        if (request != null && request.UserId == currentUserId)
+        if (request == null)
+        {
+            throw new HubException("Donation request not found.");
+        }
+
+        // Hospital staff may only monitor tracking groups for requests assigned to their own hospital
+        if (user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin))
+        {
+            var hospitalIdClaim = user.FindFirst("hospital_id")?.Value
+                               ?? user.FindFirst("HospitalId")?.Value;
+            if (int.TryParse(hospitalIdClaim, out var callerHospitalId) &&
+                request.HospitalId.HasValue &&
+                request.HospitalId.Value == callerHospitalId)
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
+                return;
+            }
+
+            throw new HubException("Unauthorized: You can only monitor requests assigned to your hospital.");
+        }
+
+        var userIdClaim = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                       ?? user.FindFirst("sub")?.Value
+                       ?? Context.UserIdentifier;
+
+        if (!int.TryParse(userIdClaim, out var currentUserId))
+        {
+            throw new HubException("Unauthorized: Invalid user identifier.");
+        }
+
+        // Check if caller is the requester
+        if (request.UserId == currentUserId)
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, GetGroupName(requestId));
             return;
@@ -79,7 +133,10 @@ public class LocationHub : Hub
         var donation = await _unitOfWork.Repository<BloodDonation>().FirstOrDefaultAsync(d =>
             d.DonationRequestId == reqId &&
             d.UserId == currentUserId &&
-            (d.Status == "Scheduled" || d.Status == "In-Transit" || d.Status == "Completed"));
+            (d.Status == DonationStatuses.Pending ||
+             d.Status == DonationStatuses.Scheduled ||
+             d.Status == DonationStatuses.InTransit ||
+             d.Status == DonationStatuses.Completed));
 
         if (donation != null)
         {

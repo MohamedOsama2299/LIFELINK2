@@ -1,4 +1,5 @@
 using LifeLink.API.Extensions;
+using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -26,6 +27,7 @@ public class AiAgentController(IAiAgentService aiAgentService) : ControllerBase
     /// <param name="longitude">Caller's GPS longitude (-180 to 180).</param>
     /// <param name="bloodType">Required blood type (e.g. "A+", "O-", "AB+").</param>
     /// <param name="ct">Cancellation token.</param>
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [HttpGet("hospitals")]
     [ProducesResponseType(typeof(IReadOnlyList<NearestHospitalResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -41,10 +43,10 @@ public class AiAgentController(IAiAgentService aiAgentService) : ControllerBase
         if (longitude < -180 || longitude > 180)
             return BadRequest(new { message = "Longitude must be between -180 and 180." });
 
-        if (string.IsNullOrWhiteSpace(bloodType))
-            return BadRequest(new { message = "bloodType is required." });
+        if (!BloodTypes.IsValid(bloodType))
+            return BadRequest(new { message = $"Invalid blood type '{bloodType}'. Accepted values: {string.Join(", ", BloodTypes.All)}." });
 
-        var query   = new NearestHospitalQueryDto(latitude, longitude, bloodType.Trim());
+        var query   = new NearestHospitalQueryDto(latitude, longitude, BloodTypes.Normalize(bloodType));
         var results = await aiAgentService.GetNearestHospitalsAsync(query, ct);
         return Ok(results);
     }
@@ -86,6 +88,7 @@ public class AiAgentController(IAiAgentService aiAgentService) : ControllerBase
     /// </summary>
     /// <param name="dto">Query payload (latitude, longitude, bloodType, requestedBags).</param>
     /// <param name="ct">Cancellation token.</param>
+    [Authorize(Roles = AppRoles.HospitalStaffOrAdmin)]
     [HttpPost("emergency-inventory")]
     [ProducesResponseType(typeof(EmergencyInventoryResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -96,7 +99,11 @@ public class AiAgentController(IAiAgentService aiAgentService) : ControllerBase
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        var result = await aiAgentService.CheckEmergencyInventoryAsync(dto, ct);
+        if (!BloodTypes.IsValid(dto.BloodType))
+            return BadRequest(new { message = $"Invalid blood type '{dto.BloodType}'. Accepted values: {string.Join(", ", BloodTypes.All)}." });
+
+        var normalizedDto = dto with { BloodType = BloodTypes.Normalize(dto.BloodType) };
+        var result = await aiAgentService.CheckEmergencyInventoryAsync(normalizedDto, ct);
         return Ok(result);
     }
 }

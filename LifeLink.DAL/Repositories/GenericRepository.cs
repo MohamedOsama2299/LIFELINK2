@@ -47,6 +47,14 @@ public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
         await _dbSet.AddAsync(entity, cancellationToken);
     }
 
+    public virtual async Task AddRangeAsync(
+        IEnumerable<T> entities,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entities);
+        await _dbSet.AddRangeAsync(entities, cancellationToken);
+    }
+
     public virtual void Update(T entity)
     {
         ArgumentNullException.ThrowIfNull(entity);

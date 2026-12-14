@@ -1,8 +1,10 @@
+using System.Text.Json.Serialization;
+
 namespace LifeLink.Core.DTOs;
 
 public record CreateDonationDto(
     int DonationRequestId,
-    int DonorId,
+    [property: JsonIgnore] int DonorId = 0,
     string? Notes = null,
     int UnitsDonated = 1
 );
@@ -27,5 +29,6 @@ public record DonationResponseDto(
 /// </summary>
 public record ProceedWithGeneralDonationDto(
     string? Notes = null,
-    int UnitsDonated = 1
+    int UnitsDonated = 1,
+    int? HospitalId = null
 );

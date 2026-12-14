@@ -1,6 +1,8 @@
+using System.Data;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using LifeLink.DAL.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LifeLink.DAL.Repositories;
@@ -42,6 +44,11 @@ public class UnitOfWork : IUnitOfWork
     }
 
     /// <summary>
+    /// Indicates whether a database transaction is currently active on this unit of work.
+    /// </summary>
+    public bool HasActiveTransaction => _currentTransaction is not null;
+
+    /// <summary>
     /// Commits all changes made in this context to the underlying database.
     /// </summary>
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -60,14 +67,22 @@ public class UnitOfWork : IUnitOfWork
     /// <summary>
     /// Begins a database transaction if not already started.
     /// </summary>
-    public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
+    public Task BeginTransactionAsync(CancellationToken cancellationToken = default) =>
+        BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+
+    /// <summary>
+    /// Begins a database transaction with an explicit isolation level if not already started.
+    /// </summary>
+    public async Task BeginTransactionAsync(
+        IsolationLevel isolationLevel,
+        CancellationToken cancellationToken = default)
     {
         if (_currentTransaction is not null)
         {
             return;
         }
 
-        _currentTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        _currentTransaction = await _context.Database.BeginTransactionAsync(isolationLevel, cancellationToken);
     }
 
     /// <summary>

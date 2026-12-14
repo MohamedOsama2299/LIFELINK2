@@ -56,4 +56,16 @@ public static class BloodCompatibility
         canReceiveFrom = [];
         return false;
     }
+
+    public static bool IsRbcCompatible(string? donorBloodType, string? recipientBloodType)
+    {
+        if (!TryGetCompatibility(donorBloodType, out _, out var canDonateTo, out _) ||
+            !BloodTypes.IsValid(recipientBloodType))
+        {
+            return false;
+        }
+
+        var normalizedRecipient = BloodTypes.Normalize(recipientBloodType!);
+        return canDonateTo.Contains(normalizedRecipient, StringComparer.OrdinalIgnoreCase);
+    }
 }

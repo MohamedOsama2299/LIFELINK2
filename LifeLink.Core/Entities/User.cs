@@ -18,8 +18,8 @@ public class User : BaseEntity
     // Biological gender
     public Gender Gender { get; set; } = Gender.Male;
 
-    // National Identification Number (14 numeric digits)
-    public string NationalId { get; set; } = string.Empty;
+    // National Identification Number (14 numeric digits; null for non-donor staff accounts)
+    public string? NationalId { get; set; }
 
     // Geolocation for proximity-based donor matching
     public decimal? Latitude { get; set; }
@@ -27,6 +27,9 @@ public class User : BaseEntity
 
     // Account active status (toggleable by Admin)
     public bool IsActive { get; set; } = true;
+
+    // Incremented whenever active access tokens must be revoked (logout, deactivation, role change)
+    public int TokenVersion { get; set; } = 1;
 
     // Password reset token and expiry
     public string? PasswordResetToken { get; set; }

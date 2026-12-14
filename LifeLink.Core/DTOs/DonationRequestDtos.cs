@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace LifeLink.Core.DTOs;
 
@@ -7,17 +8,20 @@ namespace LifeLink.Core.DTOs;
 /// Set IsExchange = true for direct hospital blood-bank exchange requests.
 /// </summary>
 public record CreateDonationRequestDto(
-    int UserId,
+    [property: JsonIgnore] int UserId,
     string PatientName,
-    string BloodTypeRequired,
+    [Required, StringLength(5)] string BloodTypeRequired,
     string UrgencyLevel,
-    decimal Latitude,
-    decimal Longitude,
+    [Range(-90.0, 90.0)] decimal Latitude,
+    [Range(-180.0, 180.0)] decimal Longitude,
     int? HospitalId = null,
     bool IsExchange = false,
     DateTime? ExpiresAt = null,
     [Range(1, 10)] int UnitsNeeded = 1,
-    [StringLength(500)] string? Notes = null
+    [StringLength(500)] string? Notes = null,
+    string? Address = null,
+    string? HospitalName = null,
+    string? ContactPhone = null
 );
 
 /// <summary>

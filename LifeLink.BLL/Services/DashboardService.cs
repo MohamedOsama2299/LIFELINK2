@@ -29,8 +29,11 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
         var totalDonors = users.Count(u => string.IsNullOrWhiteSpace(u.Role) || u.Role.Equals(AppRoles.Donor, StringComparison.OrdinalIgnoreCase));
         var totalHospitals = hospitals.Count;
         var totalStockUnits = inventories.Sum(i => i.UnitsAvailable);
-        var totalDonations = donations.Count;
-        var totalUnitsDonated = donations.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1);
+        var completedDonations = donations
+            .Where(d => string.Equals(d.Status, DonationStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var totalDonations = completedDonations.Count;
+        var totalUnitsDonated = completedDonations.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1);
         var totalRequests = requests.Count;
         var activeRequests = requests.Count(r => !r.IsFulfilled && !r.IsCancelled);
         var fulfilledRequests = requests.Count(r => r.IsFulfilled);
@@ -143,7 +146,11 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
             var month = targetMonth.Month;
             var label = targetMonth.ToString("MMM yyyy", CultureInfo.InvariantCulture);
 
-            var monthDonations = donations.Where(d => d.DonationDate.Year == year && d.DonationDate.Month == month).ToList();
+            var monthDonations = donations
+                .Where(d => string.Equals(d.Status, DonationStatuses.Completed, StringComparison.OrdinalIgnoreCase) &&
+                            d.DonationDate.Year == year &&
+                            d.DonationDate.Month == month)
+                .ToList();
             var monthRequests = requests.Where(r => r.CreatedAt.Year == year && r.CreatedAt.Month == month).ToList();
 
             monthlyTrends.Add(new MonthlyTrendDto(
@@ -221,6 +228,7 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
         var users = (await UserRepo.GetAllAsync(ct)).ToDictionary(u => u.Id);
 
         var topDonors = donations
+            .Where(d => string.Equals(d.Status, DonationStatuses.Completed, StringComparison.OrdinalIgnoreCase))
             .GroupBy(d => d.UserId)
             .Select(g =>
             {
@@ -247,9 +255,15 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
     public async Task<DateRangeReportDto> GenerateReportAsync(DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)
     {
         var end = toDate ?? DateTime.UtcNow;
+        if (toDate.HasValue && toDate.Value.TimeOfDay == TimeSpan.Zero)
+        {
+            end = toDate.Value.Date.AddDays(1).AddTicks(-1);
+        }
         var start = fromDate ?? end.AddDays(-30);
 
-        var donations = await DonationRepo.FindAsync(d => d.DonationDate >= start && d.DonationDate <= end, ct);
+        var donations = await DonationRepo.FindAsync(
+            d => d.Status == DonationStatuses.Completed && d.DonationDate >= start && d.DonationDate <= end,
+            ct);
         var requests = await RequestRepo.FindAsync(r => r.CreatedAt >= start && r.CreatedAt <= end, ct);
         var users = await UserRepo.FindAsync(u => u.CreatedAt >= start && u.CreatedAt <= end, ct);
 

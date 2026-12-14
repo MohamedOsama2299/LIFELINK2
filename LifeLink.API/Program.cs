@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Hangfire;
@@ -7,6 +8,7 @@ using Hangfire.SqlServer;
 using LifeLink.API.Extensions;
 using LifeLink.API.Filters;
 using LifeLink.API.Middleware;
+using LifeLink.API.Services;
 using LifeLink.BLL.Hubs;
 using LifeLink.BLL.Services;
 using LifeLink.Core.Common;
@@ -16,33 +18,30 @@ using LifeLink.Core.Interfaces;
 using LifeLink.DAL.Data;
 using LifeLink.DAL.Repositories;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Scalar.AspNetCore;
-
 var builder = WebApplication.CreateBuilder(args);
-
 // ───── Database Context ─────
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlServer(connectionString));
-
 // ───── CORS Configuration ─────
 // Allowed origins are read from configuration (Cors:AllowedOrigins).
 // Populate via environment variables (e.g., Cors__AllowedOrigins__0) or an appsettings.Production.json file.
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
     .Get<string[]>() ?? [];
-
 // In Production we enforce a strict whitelist – the list must not be empty.
 if (!builder.Environment.IsDevelopment() && allowedOrigins.Length == 0)
 {
     throw new InvalidOperationException(
         "CORS configuration missing. In production you must provide at least one allowed origin via configuration or environment variables.");
 }
-
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("StrictCors", policy =>
@@ -63,6 +62,15 @@ builder.Services.AddCors(options =>
                   .AllowCredentials();
         }
     });
+});
+
+// ───── Reverse Proxy / Load Balancer Headers ─────
+// Rate limiter partitions use RemoteIpAddress; forward headers must be trusted first.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
 });
 
 // ───── Exception Handling & ProblemDetails (.NET 10) ─────
@@ -131,9 +139,9 @@ builder.Services.AddAuthentication(options =>
         ClockSkew                = TimeSpan.Zero
     };
 
-    // Support token authentication over WebSockets for SignalR NotificationHub
     options.Events = new JwtBearerEvents
     {
+        // Support token authentication over WebSockets for SignalR NotificationHub
         OnMessageReceived = context =>
         {
             var accessToken = context.Request.Query["access_token"];
@@ -143,6 +151,42 @@ builder.Services.AddAuthentication(options =>
                 context.Token = accessToken;
             }
             return Task.CompletedTask;
+        },
+
+        // Reject tokens for deactivated accounts and tokens issued before a revocation/role change.
+        OnTokenValidated = async context =>
+        {
+            var principal = context.Principal;
+            var userIdClaim = principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                              ?? principal?.FindFirst("sub")?.Value;
+            var tokenVersionClaim = principal?.FindFirst("token_version")?.Value;
+
+            if (principal is null ||
+                !int.TryParse(userIdClaim, out var userId) ||
+                !int.TryParse(tokenVersionClaim, out var tokenVersion))
+            {
+                context.Fail("Token is missing required identity claims.");
+                return;
+            }
+
+            var cache = context.HttpContext.RequestServices.GetRequiredService<IMemoryCache>();
+            var cacheKey = $"jwt-valid:{userId}:{tokenVersion}";
+            if (cache.TryGetValue(cacheKey, out bool isValid) && isValid)
+            {
+                return;
+            }
+
+            var unitOfWork = context.HttpContext.RequestServices.GetRequiredService<IUnitOfWork>();
+            var user = await unitOfWork.Repository<User>()
+                .GetByIdAsync(userId, context.HttpContext.RequestAborted);
+
+            if (user is null || !user.IsActive || user.TokenVersion != tokenVersion)
+            {
+                context.Fail("Token is no longer valid for this account.");
+                return;
+            }
+
+            cache.Set(cacheKey, true, TimeSpan.FromMinutes(5));
         }
     };
 });
@@ -172,6 +216,18 @@ builder.Services.AddRateLimiter(limiterOptions =>
             {
                 Window = TimeSpan.FromMinutes(1),
                 PermitLimit = 20,
+                QueueLimit = 0
+            }));
+
+    // Prevent a single requester from flooding the donation-request broadcast pipeline.
+    // Placed after UseAuthentication(), so authenticated users are partitioned by user ID.
+    limiterOptions.AddPolicy("request-create-limiter", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: $"request-create:{httpContext.User.GetUserId()?.ToString() ?? httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                Window = TimeSpan.FromMinutes(1),
+                PermitLimit = 5,
                 QueueLimit = 0
             }));
 
@@ -262,8 +318,11 @@ builder.Services.Configure<EmailSettings>(options =>
     }
 });
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddScoped<IBackgroundEmailDispatcher, HangfireEmailDispatcher>();
 
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 // ───── Swagger Configuration ─────
 builder.Services.AddEndpointsApiExplorer();
@@ -300,6 +359,9 @@ if (generatedEphemeralDevKey)
 // ───── Global Exception Handler (.NET 10 IExceptionHandler) ─────
 // Must be registered early so it wraps the entire request pipeline.
 app.UseExceptionHandler();
+
+// Trust reverse-proxy headers before rate limiting reads RemoteIpAddress.
+app.UseForwardedHeaders();
 
 if (app.Environment.IsDevelopment())
 {
@@ -360,11 +422,12 @@ if (!app.Environment.IsDevelopment())
 // ───── Enable CORS ─────
 app.UseCors("StrictCors");
 
-// ───── Rate Limiting ─────
-app.UseRateLimiter();
-
 app.UseAuthentication();
 app.UseAuthorization();
+
+// ───── Rate Limiting ─────
+// Runs after authentication so user-scoped policies see ClaimsPrincipal.User.
+app.UseRateLimiter();
 
 // ───── Hangfire Dashboard ─────
 // Access is restricted to authenticated Admin users only via HangfireAdminAuthorizationFilter.
