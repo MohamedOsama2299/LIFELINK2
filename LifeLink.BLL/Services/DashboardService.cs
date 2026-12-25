@@ -3,6 +3,7 @@ using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace LifeLink.BLL.Services;
 
@@ -20,25 +21,21 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
 
     public async Task<DashboardSummaryDto> GetSummaryAsync(CancellationToken ct = default)
     {
-        var users = await UserRepo.GetAllAsync(ct);
-        var hospitals = await HospitalRepo.GetAllAsync(ct);
-        var inventories = await InventoryRepo.GetAllAsync(ct);
-        var donations = await DonationRepo.GetAllAsync(ct);
-        var requests = await RequestRepo.GetAllAsync(ct);
+        var totalDonors = await UserRepo.Query()
+            .CountAsync(u => string.IsNullOrEmpty(u.Role) || u.Role == AppRoles.Donor, ct);
+        var totalHospitals = await HospitalRepo.Query().CountAsync(ct);
+        var totalStockUnits = await InventoryRepo.Query().SumAsync(i => (int?)i.UnitsAvailable, ct) ?? 0;
+        var criticalAlerts = await InventoryRepo.Query().CountAsync(i => i.UnitsAvailable <= 2, ct);
 
-        var totalDonors = users.Count(u => string.IsNullOrWhiteSpace(u.Role) || u.Role.Equals(AppRoles.Donor, StringComparison.OrdinalIgnoreCase));
-        var totalHospitals = hospitals.Count;
-        var totalStockUnits = inventories.Sum(i => i.UnitsAvailable);
-        var completedDonations = donations
-            .Where(d => string.Equals(d.Status, DonationStatuses.Completed, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var totalDonations = completedDonations.Count;
-        var totalUnitsDonated = completedDonations.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1);
-        var totalRequests = requests.Count;
-        var activeRequests = requests.Count(r => !r.IsFulfilled && !r.IsCancelled);
-        var fulfilledRequests = requests.Count(r => r.IsFulfilled);
-        var cancelledRequests = requests.Count(r => r.IsCancelled);
-        var criticalAlerts = inventories.Count(i => i.UnitsAvailable <= 2);
+        var completedDonationsQuery = DonationRepo.Query().Where(d => d.Status == DonationStatuses.Completed);
+        var totalDonations = await completedDonationsQuery.CountAsync(ct);
+        var totalUnitsDonated = await completedDonationsQuery
+            .SumAsync(d => (int?)(d.UnitsDonated > 0 ? d.UnitsDonated : 1), ct) ?? 0;
+
+        var totalRequests = await RequestRepo.Query().CountAsync(ct);
+        var activeRequests = await RequestRepo.Query().CountAsync(r => !r.IsFulfilled && !r.IsCancelled, ct);
+        var fulfilledRequests = await RequestRepo.Query().CountAsync(r => r.IsFulfilled, ct);
+        var cancelledRequests = await RequestRepo.Query().CountAsync(r => r.IsCancelled, ct);
 
         var fulfillmentRate = totalRequests > 0
             ? Math.Round((double)fulfilledRequests / totalRequests * 100.0, 1)
@@ -224,32 +221,40 @@ public class DashboardService(IUnitOfWork unitOfWork) : IDashboardService
         if (count < 1) count = 10;
         if (count > 100) count = 100;
 
-        var donations = await DonationRepo.GetAllAsync(ct);
-        var users = (await UserRepo.GetAllAsync(ct)).ToDictionary(u => u.Id);
-
-        var topDonors = donations
-            .Where(d => string.Equals(d.Status, DonationStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+        var grouped = await DonationRepo.Query()
+            .Where(d => d.Status == DonationStatuses.Completed)
             .GroupBy(d => d.UserId)
-            .Select(g =>
+            .Select(g => new
             {
-                users.TryGetValue(g.Key, out var user);
-                return new TopDonorDto(
-                    UserId: g.Key,
-                    FullName: user?.FullName ?? $"User #{g.Key}",
-                    Email: user?.Email ?? string.Empty,
-                    PhoneNumber: user?.PhoneNumber ?? string.Empty,
-                    BloodType: user?.BloodType ?? g.FirstOrDefault()?.BloodType ?? "Unknown",
-                    TotalDonations: g.Count(),
-                    TotalUnitsDonated: g.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1),
-                    LastDonationDate: g.Max(d => d.DonationDate)
-                );
+                UserId = g.Key,
+                TotalDonations = g.Count(),
+                TotalUnitsDonated = g.Sum(d => d.UnitsDonated > 0 ? d.UnitsDonated : 1),
+                LastDonationDate = g.Max(d => d.DonationDate)
             })
-            .OrderByDescending(d => d.TotalUnitsDonated)
-            .ThenByDescending(d => d.TotalDonations)
+            .OrderByDescending(x => x.TotalUnitsDonated)
+            .ThenByDescending(x => x.TotalDonations)
             .Take(count)
-            .ToList();
+            .ToListAsync(ct);
 
-        return topDonors;
+        var topUserIds = grouped.Select(x => x.UserId).ToList();
+        var users = topUserIds.Count > 0
+            ? await UserRepo.Query().Where(u => topUserIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct)
+            : [];
+
+        return grouped.Select(g =>
+        {
+            users.TryGetValue(g.UserId, out var user);
+            return new TopDonorDto(
+                UserId: g.UserId,
+                FullName: user?.FullName ?? $"User #{g.UserId}",
+                Email: user?.Email ?? string.Empty,
+                PhoneNumber: user?.PhoneNumber ?? string.Empty,
+                BloodType: user?.BloodType ?? "Unknown",
+                TotalDonations: g.TotalDonations,
+                TotalUnitsDonated: g.TotalUnitsDonated,
+                LastDonationDate: g.LastDonationDate
+            );
+        }).ToList();
     }
 
     public async Task<DateRangeReportDto> GenerateReportAsync(DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)

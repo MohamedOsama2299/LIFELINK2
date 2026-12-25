@@ -23,16 +23,16 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        if (string.IsNullOrWhiteSpace(dto.Name))
+        if (!ModelState.IsValid)
         {
-            return BadRequest(new { message = "Hospital name is required." });
+            return BadRequest(ModelState);
         }
 
         var hospital = new Hospital
         {
-            Name = dto.Name.Trim(),
-            Address = dto.Address.Trim(),
-            PhoneNumber = dto.PhoneNumber.Trim(),
+            Name = dto.Name?.Trim() ?? string.Empty,
+            Address = dto.Address?.Trim() ?? string.Empty,
+            PhoneNumber = dto.PhoneNumber?.Trim() ?? string.Empty,
             Email = dto.Email?.Trim() ?? string.Empty,
             Latitude = dto.Latitude,
             Longitude = dto.Longitude
@@ -223,6 +223,13 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             }
 
             await unitOfWork.CompleteAsync(ct);
+
+            // TODO: Confirm max donation units with domain/medical lead
+            if (donation.UnitsDonated < 1 || donation.UnitsDonated > 10)
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return BadRequest(new { message = $"Donation units ({donation.UnitsDonated}) must be between 1 and 10." });
+            }
 
             // Credit hospital blood inventory inside the same transaction
             await bloodInventoryService.TryCreditVerifiedDonationAsync(

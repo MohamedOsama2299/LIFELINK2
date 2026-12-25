@@ -6,6 +6,8 @@ using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace LifeLink.API.Controllers;
@@ -144,12 +146,7 @@ public class UsersController(
             ct);
 
         var nearbyDonors = donors
-            .Where(u => string.IsNullOrWhiteSpace(u.MedicalHistory) ||
-                        (!u.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) &&
-                         !u.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) &&
-                         !u.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) &&
-                         !u.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) &&
-                         !u.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase)))
+            .Where(u => !eligibilityService.HasMedicalBlocker(u.MedicalHistory))
             .Select(u => new
             {
                 Donor = u,
@@ -217,6 +214,26 @@ public class UsersController(
             return BadRequest(new { message = $"Invalid blood type '{dto.BloodType}'." });
         }
 
+        var requestedRole = string.IsNullOrWhiteSpace(dto.Role) ? AppRoles.Donor : dto.Role.Trim();
+        if (!AppRoles.IsValid(requestedRole))
+        {
+            return BadRequest(new { message = $"Invalid role '{dto.Role}'. Accepted roles: {string.Join(", ", AppRoles.All)}." });
+        }
+        var canonicalRole = AppRoles.All.First(r => string.Equals(r, requestedRole, StringComparison.OrdinalIgnoreCase));
+
+        if (AppRoles.IsHospitalRole(canonicalRole) && (!dto.HospitalId.HasValue || dto.HospitalId.Value <= 0))
+        {
+            return BadRequest(new { message = $"A valid HospitalId is required for role '{canonicalRole}'." });
+        }
+
+        if (dto.HospitalId.HasValue)
+        {
+            if (dto.HospitalId.Value <= 0 || !await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId.Value, ct))
+            {
+                return BadRequest(new { message = $"Hospital with ID {dto.HospitalId.Value} does not exist." });
+            }
+        }
+
         var user = new User
         {
             FullName = dto.FullName,
@@ -227,8 +244,8 @@ public class UsersController(
             Address = dto.Address,
             Latitude = dto.Latitude,
             Longitude = dto.Longitude,
-            Role = dto.Role ?? "Donor",
-            HospitalId = dto.HospitalId,
+            Role = canonicalRole,
+            HospitalId = AppRoles.IsHospitalRole(canonicalRole) ? dto.HospitalId : null,
             MedicalHistory = dto.MedicalHistory,
             Gender = dto.Gender,
             NationalId = normalizedNationalId
@@ -237,7 +254,14 @@ public class UsersController(
         user.PasswordHash = passwordHasher.HashPassword(user, dto.PasswordHash);
 
         await UserRepo.AddAsync(user, ct);
-        await unitOfWork.CompleteAsync(ct);
+        try
+        {
+            await unitOfWork.CompleteAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            return Conflict(new { message = "A user with the same Email or National ID already exists." });
+        }
 
         var response = new UserResponseDto(
             user.Id,
@@ -346,12 +370,31 @@ public class UsersController(
 
         if (dto.Latitude.HasValue) user.Latitude = dto.Latitude.Value;
         if (dto.Longitude.HasValue) user.Longitude = dto.Longitude.Value;
-        if (!string.IsNullOrWhiteSpace(dto.Role) && !string.Equals(user.Role, dto.Role, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(dto.Role))
         {
-            user.Role = dto.Role;
-            shouldRevokeToken = true;
+            if (!AppRoles.IsValid(dto.Role))
+            {
+                return BadRequest(new { message = $"Invalid role '{dto.Role}'. Accepted roles: {string.Join(", ", AppRoles.All)}." });
+            }
+            var canonicalRole = AppRoles.All.First(r => string.Equals(r, dto.Role.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (!string.Equals(user.Role, canonicalRole, StringComparison.Ordinal))
+            {
+                user.Role = canonicalRole;
+                shouldRevokeToken = true;
+            }
         }
-        if (dto.HospitalId.HasValue) user.HospitalId = dto.HospitalId;
+        if (dto.HospitalId.HasValue)
+        {
+            if (dto.HospitalId.Value <= 0 || !await unitOfWork.Repository<Hospital>().ExistsAsync(dto.HospitalId.Value, ct))
+            {
+                return BadRequest(new { message = $"Hospital with ID {dto.HospitalId.Value} does not exist." });
+            }
+            user.HospitalId = dto.HospitalId;
+        }
+        if (AppRoles.IsHospitalRole(user.Role) && (!user.HospitalId.HasValue || user.HospitalId.Value <= 0))
+        {
+            return BadRequest(new { message = $"A valid HospitalId is required for role '{user.Role}'." });
+        }
         if (dto.MedicalHistory is not null) user.MedicalHistory = dto.MedicalHistory;
         if (dto.IsActive.HasValue && user.IsActive != dto.IsActive.Value)
         {
@@ -363,7 +406,18 @@ public class UsersController(
             }
         }
         if (dto.Gender.HasValue) user.Gender = dto.Gender.Value;
-        if (!string.IsNullOrWhiteSpace(dto.NationalId)) user.NationalId = dto.NationalId.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.NationalId))
+        {
+            var trimmedNationalId = dto.NationalId.Trim();
+            var existingNatUser = await UserRepo.FirstOrDefaultAsync(
+                u => u.NationalId == trimmedNationalId && u.Id != id,
+                ct);
+            if (existingNatUser is not null)
+            {
+                return Conflict(new { message = $"A user with National ID '{trimmedNationalId}' already exists." });
+            }
+            user.NationalId = trimmedNationalId;
+        }
 
         if (shouldRevokeToken)
         {
@@ -371,7 +425,14 @@ public class UsersController(
         }
 
         UserRepo.Update(user);
-        await unitOfWork.CompleteAsync(ct);
+        try
+        {
+            await unitOfWork.CompleteAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            return Conflict(new { message = "A user with the same Email or National ID already exists." });
+        }
 
         if (shouldRevokeToken)
         {
@@ -433,6 +494,18 @@ public class UsersController(
             return true;
         }
 
+        return false;
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        for (var current = ex.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+            {
+                return true;
+            }
+        }
         return false;
     }
 }

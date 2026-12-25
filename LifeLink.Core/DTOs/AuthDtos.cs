@@ -59,7 +59,18 @@ public record RegisterHospitalDto(
 
     [Required]
     [Range(1, int.MaxValue, ErrorMessage = "HospitalId must be a valid positive hospital ID.")]
-    int HospitalId
+    int HospitalId,
+
+    [Required]
+    [RegularExpression(@"^[0-9]{14}$", ErrorMessage = "National ID must be exactly 14 digits.")]
+    string NationalId,
+
+    [Required]
+    [Phone]
+    string PhoneNumber,
+
+    [Required]
+    string BloodType
 );
 
 /// <summary>

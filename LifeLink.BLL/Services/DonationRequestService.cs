@@ -1,3 +1,4 @@
+using System.Data;
 using System.Net;
 using LifeLink.BLL.Hubs;
 using LifeLink.Core.Common;
@@ -6,6 +7,8 @@ using LifeLink.Core.Entities;
 using LifeLink.Core.Exceptions;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 
 namespace LifeLink.BLL.Services;
 
@@ -16,6 +19,7 @@ public class DonationRequestService(
     IUnitOfWork unitOfWork,
     IBloodInventoryService bloodInventoryService,
     IBackgroundEmailDispatcher backgroundEmailDispatcher,
+    IEligibilityService eligibilityService,
     IHubContext<NotificationHub> notificationHub) : IDonationRequestService
 {
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -23,6 +27,144 @@ public class DonationRequestService(
     private IGenericRepository<User> UserRepo => unitOfWork.Repository<User>();
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
     private IGenericRepository<Notification> NotificationRepo => unitOfWork.Repository<Notification>();
+
+    public async Task<BloodDonation> CreateAcceptedDonationAsync(
+        int donorUserId,
+        int donationRequestId,
+        string initialDonationStatus,
+        int unitsDonated,
+        string? notes,
+        CancellationToken ct = default)
+    {
+        var donor = await UserRepo.GetByIdAsync(donorUserId, ct)
+            ?? throw new UnauthorizedException($"User with ID {donorUserId} does not exist.");
+
+        if (!donor.IsActive)
+        {
+            throw new BadRequestException("Donor account is currently deactivated.");
+        }
+
+        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(donorUserId, ct);
+        if (!eligibility.IsEligible)
+        {
+            throw new BadRequestException(eligibility.ReasonMessage);
+        }
+
+        var request = await RequestRepo.GetByIdAsync(donationRequestId, ct)
+            ?? throw new NotFoundException($"Donation request with ID {donationRequestId} was not found.");
+
+        if (request.UserId == donorUserId)
+        {
+            throw new BadRequestException("You cannot donate to your own donation request.");
+        }
+
+        if (request.IsCancelled || string.Equals(request.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BadRequestException($"Donation request with ID {donationRequestId} has already been cancelled.");
+        }
+
+        if (request.IsFulfilled || string.Equals(request.Status, "Fulfilled", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BadRequestException($"Donation request with ID {donationRequestId} has already been fulfilled.");
+        }
+
+        if (request.ExpiresAt.HasValue && request.ExpiresAt.Value <= DateTime.UtcNow)
+        {
+            throw new BadRequestException($"Donation request with ID {donationRequestId} has expired.");
+        }
+
+        var donorBloodType = !string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : request.BloodType;
+        if (!BloodTypes.IsValid(donorBloodType) || !BloodCompatibility.IsRbcCompatible(donorBloodType, request.BloodType))
+        {
+            throw new BadRequestException(
+                $"Donor blood type '{donorBloodType}' is not compatible with requested blood type '{request.BloodType}'.");
+        }
+
+        var now = DateTime.UtcNow;
+        await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        try
+        {
+            var requestInTransaction = await RequestRepo.GetByIdAsync(donationRequestId, ct)
+                ?? throw new NotFoundException($"Donation request #{donationRequestId} no longer exists.");
+
+            if (requestInTransaction.IsCancelled || requestInTransaction.IsFulfilled ||
+                string.Equals(requestInTransaction.Status, "Accepted", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(requestInTransaction.Status, "In-Transit", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ConflictException($"Donation request #{donationRequestId} is no longer available for acceptance.");
+            }
+
+            var activeForRequest = await DonationRepo.FirstOrDefaultAsync(
+                d => d.DonationRequestId == donationRequestId &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
+                ct);
+            if (activeForRequest is not null)
+            {
+                throw new ConflictException($"Donation request #{donationRequestId} already has an active donor.");
+            }
+
+            var activeForDonor = await DonationRepo.FirstOrDefaultAsync(
+                d => d.UserId == donorUserId &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
+                ct);
+            if (activeForDonor is not null)
+            {
+                throw new ConflictException("You already have an active donation awaiting confirmation or completion.");
+            }
+
+            requestInTransaction.Status = "Accepted";
+            requestInTransaction.UpdatedAt = now;
+            RequestRepo.Update(requestInTransaction);
+
+            var donation = new BloodDonation
+            {
+                UserId = donorUserId,
+                DonationRequestId = requestInTransaction.Id,
+                BloodType = BloodTypes.Normalize(donorBloodType),
+                UnitsDonated = unitsDonated > 0 ? unitsDonated : 1,
+                DonationDate = now,
+                Status = initialDonationStatus,
+                TargetHospitalId = requestInTransaction.HospitalId,
+                Notes = !string.IsNullOrWhiteSpace(notes)
+                    ? notes
+                    : $"Accepted by donor {donor.FullName} ({donorBloodType})."
+            };
+
+            await DonationRepo.AddAsync(donation, ct);
+            await unitOfWork.CompleteAsync(ct);
+            await unitOfWork.CommitTransactionAsync(ct);
+
+            return donation;
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw new ConflictException($"Donation request #{donationRequestId} or your donor account already has an active donation.", ex);
+        }
+        catch
+        {
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw;
+        }
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        for (var current = ex.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public async Task<CompleteDonationResponseDto> CompleteDonationAsync(
         int requestId,
@@ -299,13 +441,10 @@ public class DonationRequestService(
             throw new InvalidOperationException($"Donation request #{requestId} is already completed and cannot be cancelled.");
         }
 
-        // Hospital staff can only cancel requests assigned to their hospital (unless Admin)
-        if (!isAdmin && request.HospitalId.HasValue)
+        // Hospital staff can only cancel requests assigned to their own hospital (unless Admin)
+        if (!isAdmin && (!request.HospitalId.HasValue || !callerHospitalId.HasValue || callerHospitalId.Value != request.HospitalId.Value))
         {
-            if (!callerHospitalId.HasValue || callerHospitalId.Value != request.HospitalId.Value)
-            {
-                throw new ForbiddenException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
-            }
+            throw new ForbiddenException($"You are only authorized to manage requests for Hospital #{callerHospitalId}.");
         }
 
         var now = DateTime.UtcNow;
@@ -355,8 +494,22 @@ public class DonationRequestService(
                          && (!r.ExpiresAt.HasValue || r.ExpiresAt.Value > now),
                     ct);
 
+                var candidateIds = candidates.Select(c => c.Id).ToHashSet();
+                var busyRequestIds = candidateIds.Count > 0
+                    ? (await DonationRepo.FindAsync(
+                            d => d.DonationRequestId.HasValue &&
+                                 candidateIds.Contains(d.DonationRequestId.Value) &&
+                                 (d.Status == DonationStatuses.Pending ||
+                                  d.Status == DonationStatuses.Scheduled ||
+                                  d.Status == DonationStatuses.InTransit ||
+                                  d.Status == DonationStatuses.Active),
+                            ct))
+                        .Select(d => d.DonationRequestId!.Value)
+                        .ToHashSet()
+                    : [];
+
                 newRequest = candidates
-                    .Where(r => r.Latitude != 0 && r.Longitude != 0)
+                    .Where(r => !busyRequestIds.Contains(r.Id) && r.Latitude != 0 && r.Longitude != 0)
                     .Select(r => new
                     {
                         Request = r,
@@ -408,8 +561,9 @@ public class DonationRequestService(
 
                 if (rerouteScenario == "Rerouted" && newRequest is not null)
                 {
-                    // Relink donation to the new request
+                    // Relink donation and target hospital atomically to the new request
                     activeDonation.DonationRequestId = newRequest.Id;
+                    activeDonation.TargetHospitalId = newRequest.HospitalId;
                     activeDonation.Notes = string.IsNullOrWhiteSpace(activeDonation.Notes)
                         ? $"Rerouted from request #{requestId} to request #{newRequest.Id} by system."
                         : $"{activeDonation.Notes} | Rerouted to request #{newRequest.Id}.";
@@ -421,6 +575,9 @@ public class DonationRequestService(
                 }
                 else if (rerouteScenario == "FallbackToInventory")
                 {
+                    // Detach from the cancelled request so the donor proceeds to general stock cleanly
+                    activeDonation.DonationRequestId = null;
+                    activeDonation.TargetHospitalId = originalHospital?.Id ?? request.HospitalId;
                     activeDonation.Notes = string.IsNullOrWhiteSpace(activeDonation.Notes)
                         ? $"Original request #{requestId} cancelled. Donor directed to donate to general hospital inventory."
                         : $"{activeDonation.Notes} | Fallback to general inventory donation.";

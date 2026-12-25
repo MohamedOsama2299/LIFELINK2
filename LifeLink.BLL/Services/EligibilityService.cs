@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
@@ -8,9 +9,30 @@ namespace LifeLink.BLL.Services;
 /// <summary>
 /// Service responsible for strictly evaluating and enforcing the 90-day cooldown donor eligibility rule.
 /// </summary>
-public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
+public partial class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
 {
     public const int CooldownDays = 90;
+
+    // TODO: Replace keyword heuristic with structured medical eligibility fields after medical lead review
+    [GeneratedRegex(@"\b(?:no|not|non|without|negative(?:\s+for)?)[-\s]+(?:ineligible|chronic|hepatitis|hiv|blocker)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex NegatedBlockerRegex();
+
+    [GeneratedRegex(@"\b(?:ineligible|chronic|hepatitis|hiv|blocker)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PositiveBlockerRegex();
+
+    public bool HasMedicalBlocker(string? medicalHistory) => HasMedicalBlockerCore(medicalHistory);
+
+    public static bool HasMedicalBlockerCore(string? medicalHistory)
+    {
+        if (string.IsNullOrWhiteSpace(medicalHistory))
+        {
+            return false;
+        }
+
+        // Strip negated phrases like "non-chronic" or "no hepatitis" before checking blocker keywords.
+        var sanitized = NegatedBlockerRegex().Replace(medicalHistory, " ");
+        return PositiveBlockerRegex().IsMatch(sanitized);
+    }
 
     /// <inheritdoc />
     public async Task<bool> IsDonorEligibleAsync(int userId, CancellationToken ct = default)
@@ -43,12 +65,7 @@ public class EligibilityService(IUnitOfWork unitOfWork) : IEligibilityService
             }
         }
 
-        var hasMedicalBlocker = !string.IsNullOrWhiteSpace(user.MedicalHistory) &&
-            (user.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) ||
-             user.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase));
+        var hasMedicalBlocker = HasMedicalBlockerCore(user.MedicalHistory);
 
         if (!user.IsActive)
         {

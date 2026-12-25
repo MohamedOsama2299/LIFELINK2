@@ -20,7 +20,6 @@ public class DonationRequestsController(
     IUnitOfWork unitOfWork,
     ILocationService locationService,
     IDonationRequestService donationRequestService,
-    IEligibilityService eligibilityService,
     IHubContext<NotificationHub> hubContext,
     IHubContext<LocationHub> locationHubContext) : ControllerBase
 {
@@ -82,6 +81,11 @@ public class DonationRequestsController(
             {
                 message = $"Invalid urgency level '{dto.UrgencyLevel}'. Accepted values are: {string.Join(", ", UrgencyLevels.AcceptedInputs)}."
             });
+        }
+
+        if (dto.ExpiresAt.HasValue && dto.ExpiresAt.Value <= DateTime.UtcNow)
+        {
+            return BadRequest(new { message = "ExpiresAt must be in the future." });
         }
 
         var normalizedBloodType = BloodTypes.Normalize(dto.BloodTypeRequired);
@@ -224,12 +228,70 @@ public class DonationRequestsController(
             return BadRequest(new { message = $"Donation request with ID {id} is already fulfilled." });
         }
 
-        request.IsFulfilled = true;
-        request.Status = "Fulfilled";
-        request.CompletedAt = DateTime.UtcNow;
+        var donationRepo = unitOfWork.Repository<BloodDonation>();
+        var now = DateTime.UtcNow;
+        var notificationsToPush = new List<(int UserId, string Title, string Message)>();
 
-        RequestRepo.Update(request);
-        await unitOfWork.CompleteAsync(ct);
+        await unitOfWork.BeginTransactionAsync(ct);
+        try
+        {
+            var activeDonations = await donationRepo.FindAsync(
+                d => d.DonationRequestId == id &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
+                ct);
+
+            foreach (var activeDonation in activeDonations)
+            {
+                activeDonation.Status = DonationStatuses.Cancelled;
+                activeDonation.UpdatedAt = now;
+                activeDonation.Notes = string.IsNullOrWhiteSpace(activeDonation.Notes)
+                    ? $"Cancelled automatically because request #{id} was marked fulfilled."
+                    : $"{activeDonation.Notes} | Cancelled automatically because request #{id} was marked fulfilled.";
+                donationRepo.Update(activeDonation);
+
+                var notifTitle = $"Donation request #{id} fulfilled";
+                var notifMessage = $"Donation request #{id} for {request.PatientName} has been marked as fulfilled. Your scheduled donation has been cancelled so you are free to respond to other requests.";
+                await NotificationRepo.AddAsync(new Notification
+                {
+                    UserId = activeDonation.UserId,
+                    Title = notifTitle,
+                    Message = notifMessage,
+                    CreatedAt = now,
+                    IsRead = false
+                }, ct);
+                notificationsToPush.Add((activeDonation.UserId, notifTitle, notifMessage));
+            }
+
+            request.IsFulfilled = true;
+            request.Status = "Fulfilled";
+            request.CompletedAt = now;
+            request.UpdatedAt = now;
+
+            RequestRepo.Update(request);
+            await unitOfWork.CompleteAsync(ct);
+            await unitOfWork.CommitTransactionAsync(ct);
+        }
+        catch
+        {
+            await unitOfWork.RollbackTransactionAsync(ct);
+            throw;
+        }
+
+        foreach (var item in notificationsToPush)
+        {
+            try
+            {
+                await hubContext.Clients.User(item.UserId.ToString())
+                    .SendAsync("ReceiveNotification", item.Title, item.Message, ct);
+            }
+            catch
+            {
+                // Non-critical: SignalR push is best-effort
+            }
+        }
 
         return NoContent();
     }
@@ -524,149 +586,49 @@ public class DonationRequestsController(
 
         if (dto.Accepts)
         {
-            // Enforce centralized eligibility (IsActive, MedicalHistory, 90-day cooldown)
-            var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
-            if (!eligibility.IsEligible)
-            {
-                return BadRequest(new
-                {
-                    message = eligibility.ReasonMessage,
-                    nextEligibleDate = eligibility.NextEligibleDate,
-                    daysRemaining = eligibility.DaysRemaining
-                });
-            }
-
-            // Enforce RBC blood-type compatibility between donor and request
-            if (!BloodTypes.IsValid(donor.BloodType) || !BloodCompatibility.IsRbcCompatible(donor.BloodType, request.BloodType))
-            {
-                return BadRequest(new
-                {
-                    message = $"Donor blood type '{donor.BloodType}' is not compatible with requested blood type '{request.BloodType}'."
-                });
-            }
-
-            // Prevent a second donor from accepting an already-accepted / in-transit request
-            if (string.Equals(request.Status, "Accepted", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(request.Status, "In-Transit", StringComparison.OrdinalIgnoreCase))
-            {
-                return BadRequest(new { message = $"Donation request #{id} has already been accepted by a donor." });
-            }
-
-            var existingActiveForRequest = await donationRepo.FirstOrDefaultAsync(
-                d => d.DonationRequestId == id &&
-                     (d.Status == DonationStatuses.Pending ||
-                      d.Status == DonationStatuses.Scheduled ||
-                      d.Status == DonationStatuses.InTransit ||
-                      d.Status == DonationStatuses.Active),
+            var donation = await donationRequestService.CreateAcceptedDonationAsync(
+                currentUserId.Value,
+                id,
+                DonationStatuses.Scheduled,
+                1,
+                dto.Notes,
                 ct);
-            if (existingActiveForRequest is not null)
-            {
-                return BadRequest(new { message = $"Donation request #{id} already has an active donor." });
-            }
 
-            // Prevent donor from holding multiple simultaneous active donations
-            var existingActiveForDonor = await donationRepo.FirstOrDefaultAsync(
-                d => d.UserId == currentUserId.Value &&
-                     (d.Status == DonationStatuses.Pending ||
-                      d.Status == DonationStatuses.Scheduled ||
-                      d.Status == DonationStatuses.InTransit ||
-                      d.Status == DonationStatuses.Active),
-                ct);
-            if (existingActiveForDonor is not null)
+            var requesterNotification = new Notification
             {
-                return BadRequest(new { message = "You already have an active donation awaiting completion." });
-            }
+                UserId    = request.UserId,
+                Title     = $"Donation request #{request.Id} accepted",
+                Message   = $"Donor {donor.FullName} ({donor.BloodType}) has accepted your donation request for {request.PatientName}." +
+                            (!string.IsNullOrWhiteSpace(dto.Notes) ? $" Notes: {dto.Notes}" : string.Empty),
+                CreatedAt = now,
+                IsRead    = false
+            };
+            await NotificationRepo.AddAsync(requesterNotification, ct);
+            await unitOfWork.CompleteAsync(ct);
 
-            // Serialize donor acceptance so two donors cannot accept the same request concurrently.
-            await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            // Push SignalR notification to requester
             try
             {
-                // Re-check the decisive shared state inside the transaction.
-                var requestInTransaction = await RequestRepo.GetByIdAsync(id, ct)
-                    ?? throw new InvalidOperationException($"Donation request #{id} no longer exists.");
-                if (requestInTransaction.IsCancelled || requestInTransaction.IsFulfilled ||
-                    string.Equals(requestInTransaction.Status, "Accepted", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(requestInTransaction.Status, "In-Transit", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException($"Donation request #{id} is no longer available for acceptance.");
-                }
-
-                var activeForRequestInTransaction = await donationRepo.FirstOrDefaultAsync(
-                    d => d.DonationRequestId == id &&
-                         (d.Status == DonationStatuses.Pending ||
-                          d.Status == DonationStatuses.Scheduled ||
-                          d.Status == DonationStatuses.InTransit ||
-                          d.Status == DonationStatuses.Active),
-                    ct);
-                if (activeForRequestInTransaction is not null)
-                {
-                    throw new InvalidOperationException($"Donation request #{id} already has an active donor.");
-                }
-
-                // Update request status to Accepted
-                requestInTransaction.Status = "Accepted";
-                RequestRepo.Update(requestInTransaction);
-
-                // Create a scheduled BloodDonation record for the accepting donor.
-                // TargetHospitalId binds this donation to the hospital that may complete it.
-                var donation = new BloodDonation
-                {
-                    UserId            = currentUserId.Value,
-                    DonationRequestId = requestInTransaction.Id,
-                    BloodType         = BloodTypes.Normalize(donor.BloodType),
-                    UnitsDonated      = 1,
-                    DonationDate      = now,
-                    Status            = DonationStatuses.Scheduled,
-                    TargetHospitalId  = requestInTransaction.HospitalId,
-                    Notes             = !string.IsNullOrWhiteSpace(dto.Notes)
-                        ? dto.Notes
-                        : $"Accepted by donor {donor.FullName} ({donor.BloodType})."
-                };
-                await donationRepo.AddAsync(donation, ct);
-
-                // Notify the requester
-                var requesterNotification = new Notification
-                {
-                    UserId    = requestInTransaction.UserId,
-                    Title     = $"Donation request #{requestInTransaction.Id} accepted",
-                    Message   = $"Donor {donor.FullName} ({donor.BloodType}) has accepted your donation request for {requestInTransaction.PatientName}." +
-                                (!string.IsNullOrWhiteSpace(dto.Notes) ? $" Notes: {dto.Notes}" : string.Empty),
-                    CreatedAt = now,
-                    IsRead    = false
-                };
-                await NotificationRepo.AddAsync(requesterNotification, ct);
-
-                await unitOfWork.CompleteAsync(ct);
-                await unitOfWork.CommitTransactionAsync(ct);
-
-                // Push SignalR notification to requester
-                try
-                {
-                    await hubContext.Clients.User(requestInTransaction.UserId.ToString())
-                        .SendAsync("ReceiveNotification", requesterNotification.Title, requesterNotification.Message, ct);
-                }
-                catch
-                {
-                    // Non-critical: SignalR push is best-effort
-                }
-
-                var result = new DonorResponseResultDto(
-                    RequestId: requestInTransaction.Id,
-                    DonorId: currentUserId.Value,
-                    Status: "Accepted",
-                    Message: $"You have successfully accepted donation request #{requestInTransaction.Id} for {requestInTransaction.PatientName}.",
-                    ScheduledDonationId: donation.Id,
-                    RespondedAt: now,
-                    Request: MapToResponseDto(requestInTransaction)
-                );
-
-                return Ok(result);
+                await hubContext.Clients.User(request.UserId.ToString())
+                    .SendAsync("ReceiveNotification", requesterNotification.Title, requesterNotification.Message, ct);
             }
             catch
             {
-                await unitOfWork.RollbackTransactionAsync(ct);
-                throw;
+                // Non-critical: SignalR push is best-effort
             }
+
+            request.Status = "Accepted";
+            var result = new DonorResponseResultDto(
+                RequestId: request.Id,
+                DonorId: currentUserId.Value,
+                Status: "Accepted",
+                Message: $"You have successfully accepted donation request #{request.Id} for {request.PatientName}.",
+                ScheduledDonationId: donation.Id,
+                RespondedAt: now,
+                Request: MapToResponseDto(request)
+            );
+
+            return Ok(result);
         }
         else
         {
@@ -1156,13 +1118,21 @@ public class DonationRequestsController(
         int creatorUserId,
         CancellationToken ct)
     {
-        // Fetch only donors with a matching blood type and a known location
-        var matchingDonors = await UserRepo.FindAsync(
-            u => u.BloodType == request.BloodType &&
+        var cooldownCutoff = DateTime.UtcNow.AddDays(-90);
+        var candidateDonors = await UserRepo.FindAsync(
+            u => u.IsActive &&
+                 u.Role == AppRoles.Donor &&
                  u.Id != creatorUserId &&
                  u.Latitude.HasValue &&
-                 u.Longitude.HasValue,
+                 u.Longitude.HasValue &&
+                 (!u.LastDonationDate.HasValue || u.LastDonationDate.Value <= cooldownCutoff),
             ct);
+
+        var matchingDonors = candidateDonors
+            .Where(u => BloodTypes.IsValid(u.BloodType) &&
+                        BloodCompatibility.IsRbcCompatible(u.BloodType, request.BloodType) &&
+                        !LifeLink.BLL.Services.EligibilityService.HasMedicalBlockerCore(u.MedicalHistory))
+            .ToList();
 
         var title   = $"New {request.BloodType} blood request nearby";
         var urgency = request.UrgencyLevel.ToUpperInvariant();
@@ -1170,6 +1140,9 @@ public class DonationRequestsController(
                       (string.IsNullOrWhiteSpace(request.HospitalName)
                           ? $" at {request.Address}."
                           : $" at {request.HospitalName}.");
+
+        var notifications = new List<Notification>();
+        var pushTargets = new List<(int DonorId, object Payload)>();
 
         foreach (var donor in matchingDonors)
         {
@@ -1185,12 +1158,12 @@ public class DonationRequestsController(
 
             var fullMessage = $"{message} ({distanceKm:F1} km away — Request #{request.Id})";
 
-            await NotificationRepo.AddAsync(new Notification
+            notifications.Add(new Notification
             {
                 UserId  = donor.Id,
                 Title   = title,
                 Message = fullMessage
-            }, ct);
+            });
 
             // Push real-time alert via SignalR
             var pushPayload = new
@@ -1204,9 +1177,18 @@ public class DonationRequestsController(
                 address = request.Address,
                 createdAt = DateTime.UtcNow
             };
+            pushTargets.Add((donor.Id, pushPayload));
+        }
 
-            _ = hubContext.Clients.User(donor.Id.ToString()).SendAsync("UrgentBloodRequestAlert", pushPayload, ct);
-            _ = hubContext.Clients.Group($"user_{donor.Id}").SendAsync("UrgentBloodRequestAlert", pushPayload, ct);
+        if (notifications.Count > 0)
+        {
+            await NotificationRepo.AddRangeAsync(notifications, ct);
+        }
+
+        foreach (var target in pushTargets)
+        {
+            _ = hubContext.Clients.User(target.DonorId.ToString()).SendAsync("UrgentBloodRequestAlert", target.Payload, ct);
+            _ = hubContext.Clients.Group($"user_{target.DonorId}").SendAsync("UrgentBloodRequestAlert", target.Payload, ct);
         }
 
         // Broadcast to general urgent-requests topic group

@@ -1,8 +1,11 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Text;
 using Hangfire.Dashboard;
 using LifeLink.API.Extensions;
 using LifeLink.Core.Common;
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -24,7 +27,8 @@ public class HangfireAdminAuthorizationFilter : IDashboardAuthorizationFilter
         var user = httpContext.User;
         if (user?.Identity is not null && user.Identity.IsAuthenticated)
         {
-            return user.IsInRole(AppRoles.Admin) || user.IsAdmin();
+            return (user.IsInRole(AppRoles.Admin) || user.IsAdmin()) &&
+                   IsAccountActiveAndCurrentVersion(httpContext, user);
         }
 
         // Support token passed via Authorization header when not already authenticated
@@ -65,11 +69,38 @@ public class HangfireAdminAuthorizationFilter : IDashboardAuthorizationFilter
             };
 
             var principal = tokenHandler.ValidateToken(token, validationParameters, out _);
-            return principal.IsInRole(AppRoles.Admin) || principal.IsAdmin();
+            return (principal.IsInRole(AppRoles.Admin) || principal.IsAdmin()) &&
+                   IsAccountActiveAndCurrentVersion(httpContext, principal);
         }
         catch
         {
             return false;
         }
+    }
+
+    private static bool IsAccountActiveAndCurrentVersion(HttpContext httpContext, ClaimsPrincipal principal)
+    {
+        var userIdClaim = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                          ?? principal.FindFirst("sub")?.Value;
+        var tokenVersionClaim = principal.FindFirst("token_version")?.Value;
+
+        if (!int.TryParse(userIdClaim, out var userId) ||
+            !int.TryParse(tokenVersionClaim, out var tokenVersion))
+        {
+            return false;
+        }
+
+        var unitOfWork = httpContext.RequestServices.GetService<IUnitOfWork>();
+        if (unitOfWork is null)
+        {
+            return false;
+        }
+
+        var dbUser = unitOfWork.Repository<User>()
+            .GetByIdAsync(userId, httpContext.RequestAborted)
+            .GetAwaiter()
+            .GetResult();
+
+        return dbUser is not null && dbUser.IsActive && dbUser.TokenVersion == tokenVersion;
     }
 }

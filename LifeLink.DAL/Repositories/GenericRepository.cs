@@ -41,6 +41,11 @@ public class GenericRepository<T> : IGenericRepository<T> where T : BaseEntity
         return await _dbSet.FirstOrDefaultAsync(predicate, cancellationToken);
     }
 
+    public virtual IQueryable<T> Query(bool asNoTracking = true)
+    {
+        return asNoTracking ? _dbSet.AsNoTracking() : _dbSet;
+    }
+
     public virtual async Task AddAsync(T entity, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entity);

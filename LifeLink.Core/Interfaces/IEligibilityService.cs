@@ -22,4 +22,9 @@ public interface IEligibilityService
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Detailed eligibility result DTO.</returns>
     Task<DonorEligibilityResultDto> GetEligibilityDetailsAsync(int userId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Evaluates whether a donor's medical history string indicates a donation blocker.
+    /// </summary>
+    bool HasMedicalBlocker(string? medicalHistory);
 }

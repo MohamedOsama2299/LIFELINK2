@@ -1,4 +1,5 @@
 using LifeLink.Core.DTOs;
+using LifeLink.Core.Entities;
 
 namespace LifeLink.Core.Interfaces;
 
@@ -7,6 +8,18 @@ namespace LifeLink.Core.Interfaces;
 /// </summary>
 public interface IDonationRequestService
 {
+    /// <summary>
+    /// Atomically validates donor eligibility, RBC compatibility, and request availability,
+    /// then creates a <see cref="BloodDonation"/> and transitions the request to Accepted.
+    /// </summary>
+    Task<BloodDonation> CreateAcceptedDonationAsync(
+        int donorUserId,
+        int donationRequestId,
+        string initialDonationStatus,
+        int unitsDonated,
+        string? notes,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Completes an accepted or in-transit donation request inside a database transaction:
     /// - Updates request status to Completed and records CompletedAt

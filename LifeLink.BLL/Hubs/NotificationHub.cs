@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using LifeLink.Core.Common;
+using LifeLink.Core.Entities;
+using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
@@ -30,28 +32,42 @@ public class NotificationHub : Hub
         }
 
         var normalizedGroupName = groupName.Trim().ToLowerInvariant();
+        var trimmedGroupName = groupName.Trim();
 
-        // 1. Restrict Admin groups
+        // 1. Allowlist: urgent-requests and blood-type broadcast groups
+        if (normalizedGroupName == "urgent-requests" ||
+            normalizedGroupName.StartsWith("blood_") ||
+            normalizedGroupName.StartsWith("blood-type-"))
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+            return;
+        }
+
+        // 2. Restrict Admin groups
         if (normalizedGroupName.StartsWith("admin") || normalizedGroupName.Contains("admins"))
         {
             if (!user.IsInRole(AppRoles.Admin))
             {
                 throw new HubException($"Unauthorized: Admin privileges required to join '{groupName}'.");
             }
+            await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+            return;
         }
 
-        // 2. Restrict user_* personal notification groups
+        // 3. Restrict user_* personal notification groups
         if (normalizedGroupName.StartsWith("user_"))
         {
             var expectedUserGroup = $"user_{Context.UserIdentifier}";
             if (!user.IsInRole(AppRoles.Admin) &&
-                !string.Equals(groupName.Trim(), expectedUserGroup, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(trimmedGroupName, expectedUserGroup, StringComparison.OrdinalIgnoreCase))
             {
                 throw new HubException("Unauthorized: You cannot join another user's notification group.");
             }
+            await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+            return;
         }
 
-        // 3. Restrict Hospital groups (e.g., "hospital_12", "hospitals")
+        // 4. Restrict Hospital groups (e.g., "hospital_12", "hospitals")
         if (normalizedGroupName.StartsWith("hospital"))
         {
             var isHospitalUser = user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin);
@@ -65,7 +81,7 @@ public class NotificationHub : Hub
             // If group is formatted as "hospital_{id}", verify hospital identity unless Admin
             if (!isAdmin && normalizedGroupName.StartsWith("hospital_"))
             {
-                var parts = groupName.Trim().Split('_');
+                var parts = trimmedGroupName.Split('_');
                 if (parts.Length != 2 || !int.TryParse(parts[1], out var targetHospitalId))
                 {
                     throw new HubException("Invalid hospital group format.");
@@ -79,9 +95,61 @@ public class NotificationHub : Hub
                     throw new HubException("Unauthorized: You cannot join a group for a different hospital.");
                 }
             }
+
+            await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+            return;
         }
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
+        // 5. Restrict request_{id} live-tracking groups to owner, assigned donor, assigned hospital staff, or Admin
+        if (normalizedGroupName.StartsWith("request_"))
+        {
+            var parts = trimmedGroupName.Split('_');
+            if (parts.Length != 2 || !int.TryParse(parts[1], out var requestId))
+            {
+                throw new HubException("Invalid request group format.");
+            }
+
+            if (user.IsInRole(AppRoles.Admin))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+                return;
+            }
+
+            if (!int.TryParse(Context.UserIdentifier, out var callerUserId))
+            {
+                throw new HubException("Unauthorized: User identity could not be verified.");
+            }
+
+            var unitOfWork = Context.GetHttpContext()?.RequestServices.GetService(typeof(IUnitOfWork)) as IUnitOfWork;
+            if (unitOfWork is null)
+            {
+                throw new HubException("Unable to verify request permissions.");
+            }
+
+            var request = await unitOfWork.Repository<DonationRequest>().GetByIdAsync(requestId);
+            if (request is null)
+            {
+                throw new HubException($"Donation request #{requestId} not found.");
+            }
+
+            var isOwner = request.UserId == callerUserId;
+            var isHospitalStaff = (user.IsInRole(AppRoles.Hospital) || user.IsInRole(AppRoles.HospitalAdmin)) &&
+                                  request.HospitalId.HasValue &&
+                                  int.TryParse(user.FindFirst("hospital_id")?.Value ?? user.FindFirst("HospitalId")?.Value, out var callerHospId) &&
+                                  callerHospId == request.HospitalId.Value;
+            var isAssignedDonor = (await unitOfWork.Repository<BloodDonation>().FindAsync(
+                d => d.DonationRequestId == requestId && d.UserId == callerUserId)).Any();
+
+            if (!isOwner && !isHospitalStaff && !isAssignedDonor)
+            {
+                throw new HubException("Unauthorized: You do not have permission to join this request tracking group.");
+            }
+
+            await Groups.AddToGroupAsync(Context.ConnectionId, trimmedGroupName);
+            return;
+        }
+
+        throw new HubException($"Unknown or unsupported notification group '{groupName}'.");
     }
 
     /// <summary>

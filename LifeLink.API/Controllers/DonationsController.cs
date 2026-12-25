@@ -11,7 +11,10 @@ namespace LifeLink.API.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
-public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eligibilityService) : ControllerBase
+public class DonationsController(
+    IUnitOfWork unitOfWork,
+    IEligibilityService eligibilityService,
+    IDonationRequestService donationRequestService) : ControllerBase
 {
     private IGenericRepository<BloodDonation> DonationRepo => unitOfWork.Repository<BloodDonation>();
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -26,6 +29,10 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
 
         // 1. Extract and verify authenticated donor from JWT claims
         var currentUserId = User.GetUserId();
@@ -34,104 +41,14 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
             return Unauthorized(new { message = "User identity could not be verified from token claims." });
         }
 
-        var donor = await UserRepo.GetByIdAsync(currentUserId.Value, ct);
-        if (donor is null)
-        {
-            return Unauthorized(new { message = $"Donor with ID {currentUserId.Value} does not exist." });
-        }
-
-        var existingPendingDonation = await DonationRepo.FirstOrDefaultAsync(
-            d => d.UserId == currentUserId.Value &&
-                 (d.Status == DonationStatuses.Pending ||
-                  d.Status == DonationStatuses.Scheduled ||
-                  d.Status == DonationStatuses.InTransit ||
-                  d.Status == DonationStatuses.Active),
+        // 2. Atomically validate, transition request to Accepted, and create Pending donation
+        var donation = await donationRequestService.CreateAcceptedDonationAsync(
+            currentUserId.Value,
+            dto.DonationRequestId,
+            DonationStatuses.Pending,
+            dto.UnitsDonated,
+            dto.Notes,
             ct);
-        if (existingPendingDonation is not null)
-        {
-            return BadRequest(new { message = "You already have an active donation awaiting confirmation or completion." });
-        }
-
-        if (!donor.IsActive)
-        {
-            return BadRequest(new { message = "Donor account is currently deactivated." });
-        }
-
-        // Validate medical conditions / blockers
-        if (!string.IsNullOrWhiteSpace(donor.MedicalHistory) &&
-            (donor.MedicalHistory.Contains("ineligible", StringComparison.OrdinalIgnoreCase) ||
-             donor.MedicalHistory.Contains("chronic", StringComparison.OrdinalIgnoreCase) ||
-             donor.MedicalHistory.Contains("hepatitis", StringComparison.OrdinalIgnoreCase) ||
-             donor.MedicalHistory.Contains("hiv", StringComparison.OrdinalIgnoreCase) ||
-             donor.MedicalHistory.Contains("blocker", StringComparison.OrdinalIgnoreCase)))
-        {
-            return BadRequest(new { message = "Donor is not eligible to donate due to recorded medical restrictions in profile." });
-        }
-
-        // Enforce 90-day cooldown donor eligibility rule via IEligibilityService
-        var eligibility = await eligibilityService.GetEligibilityDetailsAsync(currentUserId.Value, ct);
-        if (!eligibility.IsEligible)
-        {
-            return BadRequest(new
-            {
-                message = eligibility.ReasonMessage,
-                nextEligibleDate = eligibility.NextEligibleDate,
-                daysRemaining = eligibility.DaysRemaining
-            });
-        }
-
-        // 2. Verify DonationRequest exists and is open
-        var request = await RequestRepo.GetByIdAsync(dto.DonationRequestId, ct);
-        if (request is null)
-        {
-            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} does not exist." });
-        }
-
-        if (request.UserId == currentUserId.Value)
-        {
-            return BadRequest(new { message = "You cannot donate to your own donation request." });
-        }
-
-        if (request.IsCancelled || string.Equals(request.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
-        {
-            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} has been cancelled." });
-        }
-
-        if (request.ExpiresAt.HasValue && request.ExpiresAt.Value <= DateTime.UtcNow)
-        {
-            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} has expired." });
-        }
-
-        if (request.IsFulfilled)
-        {
-            return BadRequest(new { message = $"Donation request with ID {dto.DonationRequestId} is already marked as fulfilled." });
-        }
-
-        var donorBloodType = !string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : request.BloodType;
-        if (!BloodTypes.IsValid(donorBloodType) || !BloodCompatibility.IsRbcCompatible(donorBloodType, request.BloodType))
-        {
-            return BadRequest(new
-            {
-                message = $"Donor blood type '{donorBloodType}' is not compatible with requested blood type '{request.BloodType}'."
-            });
-        }
-
-        // 3. Create the donation entity bound to authenticated donor
-        var donation = new BloodDonation
-        {
-            UserId = currentUserId.Value,
-            DonationRequestId = dto.DonationRequestId,
-            BloodType = BloodTypes.Normalize(donorBloodType),
-            UnitsDonated = dto.UnitsDonated > 0 ? dto.UnitsDonated : 1,
-            DonationDate = DateTime.UtcNow,
-            Status = DonationStatuses.Pending,
-            Notes = dto.Notes
-        };
-
-        await DonationRepo.AddAsync(donation, ct);
-
-        // Commit changes atomically within the same transaction
-        await unitOfWork.CompleteAsync(ct);
 
         var response = new DonationResponseDto(
             donation.Id,
@@ -287,6 +204,10 @@ public class DonationsController(IUnitOfWork unitOfWork, IEligibilityService eli
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dto);
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
 
         var currentUserId = User.GetUserId();
         if (!currentUserId.HasValue)

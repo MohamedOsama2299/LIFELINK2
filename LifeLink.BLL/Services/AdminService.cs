@@ -3,6 +3,7 @@ using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace LifeLink.BLL.Services;
@@ -21,18 +22,14 @@ public class AdminService(IUnitOfWork unitOfWork, IMemoryCache memoryCache) : IA
 
     public async Task<AdminDashboardSummaryDto> GetDashboardSummaryAsync(CancellationToken ct = default)
     {
-        var users = await UserRepo.GetAllAsync(ct);
-        var hospitals = await HospitalRepo.GetAllAsync(ct);
-        var requests = await RequestRepo.GetAllAsync(ct);
-        var donations = await DonationRepo.GetAllAsync(ct);
-        var inventories = await InventoryRepo.GetAllAsync(ct);
-
-        var totalDonors = users.Count(u => string.IsNullOrWhiteSpace(u.Role) || u.Role.Equals(AppRoles.Donor, StringComparison.OrdinalIgnoreCase));
-        var totalHospitals = hospitals.Count;
-        var activeRequests = requests.Count(r => !r.IsFulfilled && !r.IsCancelled && !string.Equals(r.Status, "Expired", StringComparison.OrdinalIgnoreCase));
-        var completedDonations = donations.Count(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase));
-
-        var totalStock = inventories.Sum(i => i.UnitsAvailable);
+        var totalDonors = await UserRepo.Query()
+            .CountAsync(u => string.IsNullOrEmpty(u.Role) || u.Role == AppRoles.Donor, ct);
+        var totalHospitals = await HospitalRepo.Query().CountAsync(ct);
+        var activeRequests = await RequestRepo.Query()
+            .CountAsync(r => !r.IsFulfilled && !r.IsCancelled && r.Status != "Expired", ct);
+        var completedDonations = await DonationRepo.Query()
+            .CountAsync(d => d.Status == DonationStatuses.Completed, ct);
+        var totalStock = await InventoryRepo.Query().SumAsync(i => (int?)i.UnitsAvailable, ct) ?? 0;
 
         return new AdminDashboardSummaryDto(
             TotalDonors: totalDonors,
@@ -123,19 +120,12 @@ public class AdminService(IUnitOfWork unitOfWork, IMemoryCache memoryCache) : IA
 
     public async Task<PaginatedUserResponseDto> GetPaginatedUsersAsync(UserFilterDto filter, CancellationToken ct = default)
     {
-        var users = await UserRepo.GetAllAsync(ct);
-        var hospitals = (await HospitalRepo.GetAllAsync(ct)).ToDictionary(h => h.Id, h => h.Name);
-        var donations = await DonationRepo.GetAllAsync(ct);
-        var lastDonationByDonor = donations
-            .Where(d => string.Equals(d.Status, "Completed", StringComparison.OrdinalIgnoreCase))
-            .GroupBy(d => d.UserId)
-            .ToDictionary(g => g.Key, g => g.Max(d => d.DonationDate));
-
-        var query = users.AsEnumerable();
+        var query = UserRepo.Query();
 
         if (!string.IsNullOrWhiteSpace(filter.Role))
         {
-            query = query.Where(u => string.Equals(u.Role, filter.Role.Trim(), StringComparison.OrdinalIgnoreCase));
+            var role = filter.Role.Trim();
+            query = query.Where(u => u.Role == role);
         }
 
         if (filter.IsActive.HasValue)
@@ -145,23 +135,40 @@ public class AdminService(IUnitOfWork unitOfWork, IMemoryCache memoryCache) : IA
 
         if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
         {
-            var term = filter.SearchTerm.Trim().ToLowerInvariant();
+            var term = filter.SearchTerm.Trim().ToLower();
             query = query.Where(u =>
-                u.FullName.ToLowerInvariant().Contains(term) ||
-                u.Email.ToLowerInvariant().Contains(term) ||
+                u.FullName.ToLower().Contains(term) ||
+                u.Email.ToLower().Contains(term) ||
                 u.PhoneNumber.Contains(term) ||
-                u.BloodType.ToLowerInvariant().Contains(term));
+                u.BloodType.ToLower().Contains(term));
         }
 
-        var totalCount = query.Count();
+        var totalCount = await query.CountAsync(ct);
         var page = filter.Page < 1 ? 1 : filter.Page;
         var pageSize = filter.PageSize < 1 ? 10 : (filter.PageSize > 100 ? 100 : filter.PageSize);
         var totalPages = (int)Math.Ceiling((double)totalCount / pageSize);
 
-        var pagedItems = query
+        var pagedUsers = await query
             .OrderByDescending(u => u.CreatedAt)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
+            .ToListAsync(ct);
+
+        var hospitalIds = pagedUsers.Where(u => u.HospitalId.HasValue).Select(u => u.HospitalId!.Value).Distinct().ToList();
+        var hospitals = hospitalIds.Count > 0
+            ? await HospitalRepo.Query().Where(h => hospitalIds.Contains(h.Id)).ToDictionaryAsync(h => h.Id, h => h.Name, ct)
+            : [];
+
+        var pagedUserIds = pagedUsers.Select(u => u.Id).ToList();
+        var lastDonationByDonor = pagedUserIds.Count > 0
+            ? await DonationRepo.Query()
+                .Where(d => pagedUserIds.Contains(d.UserId) && d.Status == DonationStatuses.Completed)
+                .GroupBy(d => d.UserId)
+                .Select(g => new { UserId = g.Key, LastDate = g.Max(d => d.DonationDate) })
+                .ToDictionaryAsync(x => x.UserId, x => x.LastDate, ct)
+            : [];
+
+        var pagedItems = pagedUsers
             .Select(u => new AdminUserListItemDto(
                 Id: u.Id,
                 FullName: u.FullName,

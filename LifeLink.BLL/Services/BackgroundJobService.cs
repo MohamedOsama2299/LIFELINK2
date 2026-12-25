@@ -27,16 +27,36 @@ public class BackgroundJobService(
         var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
 
         var requestRepo = unitOfWork.Repository<DonationRequest>();
+        var donationRepo = unitOfWork.Repository<BloodDonation>();
 
         var activeRequests = await requestRepo.FindAsync(
-            r => !r.IsFulfilled && !r.IsCancelled && r.Status != "Expired",
+            r => !r.IsFulfilled &&
+                 !r.IsCancelled &&
+                 r.Status != "Expired" &&
+                 r.Status != "Accepted" &&
+                 r.Status != "In-Transit" &&
+                 r.Status != "InProgress",
             ct);
+
+        var activeRequestIdsWithDonations = (await donationRepo.FindAsync(
+                d => d.DonationRequestId.HasValue &&
+                     (d.Status == DonationStatuses.Pending ||
+                      d.Status == DonationStatuses.Scheduled ||
+                      d.Status == DonationStatuses.InTransit ||
+                      d.Status == DonationStatuses.Active),
+                ct))
+            .Select(d => d.DonationRequestId!.Value)
+            .ToHashSet();
 
         var now = DateTime.UtcNow;
         var expiredRequests = new List<DonationRequest>();
 
         foreach (var req in activeRequests)
         {
+            if (activeRequestIdsWithDonations.Contains(req.Id))
+            {
+                continue;
+            }
             var isExpired = false;
 
             if (req.ExpiresAt.HasValue)

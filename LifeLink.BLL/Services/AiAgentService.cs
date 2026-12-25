@@ -1,6 +1,8 @@
+using System.Data;
 using LifeLink.Core.Common;
 using LifeLink.Core.DTOs;
 using LifeLink.Core.Entities;
+using LifeLink.Core.Exceptions;
 using LifeLink.Core.Interfaces;
 
 namespace LifeLink.BLL.Services;
@@ -121,7 +123,7 @@ public class AiAgentService(
                 $"Hospital with ID {dto.HospitalId} was not found.");
 
         // Begin exclusive transaction to prevent concurrent double bookings
-        await unitOfWork.BeginTransactionAsync(ct);
+        await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
             // Re-read slot inside the transaction for a consistent, locked view
@@ -137,7 +139,7 @@ public class AiAgentService(
 
             if (slot.IsBooked)
             {
-                throw new InvalidOperationException(
+                throw new ConflictException(
                     $"Appointment slot {dto.SlotId} has already been booked. Please choose another slot.");
             }
 
@@ -145,6 +147,20 @@ public class AiAgentService(
             {
                 throw new InvalidOperationException(
                     $"Appointment slot {dto.SlotId} is in the past and can no longer be booked.");
+            }
+
+            if (callerUserId.HasValue)
+            {
+                var nowUtc = DateTime.UtcNow;
+                var existingBookings = await slotRepo.FindAsync(
+                    s => s.IsBooked &&
+                         s.DonorUserId == callerUserId.Value &&
+                         s.SlotEndUtc > nowUtc,
+                    ct);
+                if (existingBookings.Any())
+                {
+                    throw new ConflictException("You already have an active future appointment booking.");
+                }
             }
 
             // Commit the booking

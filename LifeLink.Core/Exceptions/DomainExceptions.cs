@@ -60,6 +60,16 @@ public class UnauthorizedException : Exception
 }
 
 /// <summary>
+/// Thrown when a resource conflict or concurrent state collision occurs (HTTP 409).
+/// </summary>
+public class ConflictException : Exception
+{
+    public ConflictException(string message) : base(message) { }
+
+    public ConflictException(string message, Exception innerException) : base(message, innerException) { }
+}
+
+/// <summary>
 /// Thrown when an authenticated user lacks permissions or roles to perform an operation (HTTP 403).
 /// </summary>
 public class ForbiddenException : Exception

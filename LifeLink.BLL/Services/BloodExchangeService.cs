@@ -90,10 +90,6 @@ public class BloodExchangeService(IUnitOfWork unitOfWork, IEligibilityService el
                 var take = Math.Min(batch.Units, remainingToDeduct);
                 batch.Units -= take;
                 remainingToDeduct -= take;
-                if (batch.Units == 0)
-                {
-                    batch.IsExpired = true;
-                }
 
                 batchRepo.Update(batch);
             }

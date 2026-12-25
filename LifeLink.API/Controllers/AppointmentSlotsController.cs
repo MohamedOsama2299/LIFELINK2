@@ -304,13 +304,16 @@ public class AppointmentSlotsController(
                 return BadRequest(new { message = $"Appointment slot {id} is in the past and cannot be booked." });
             }
 
+            var nowUtc = DateTime.UtcNow;
             var donorBookedSlots = await SlotRepo.FindAsync(
-                s => s.IsBooked && s.DonorUserId == currentUserId.Value,
+                s => s.IsBooked &&
+                     s.DonorUserId == currentUserId.Value &&
+                     s.SlotEndUtc > nowUtc,
                 ct);
-            if (donorBookedSlots.Any(s => slot.SlotStartUtc < s.SlotEndUtc && slot.SlotEndUtc > s.SlotStartUtc))
+            if (donorBookedSlots.Any())
             {
                 await unitOfWork.RollbackTransactionAsync(ct);
-                return Conflict(new { message = "You already have an overlapping booked appointment slot." });
+                return Conflict(new { message = "You already have an active future appointment booking." });
             }
 
             slot.IsBooked = true;
@@ -442,7 +445,13 @@ public class AppointmentSlotsController(
 
             var rawBloodType = !string.IsNullOrWhiteSpace(dto?.BloodType)
                 ? dto.BloodType.Trim()
-                : (!string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType : "O+");
+                : (!string.IsNullOrWhiteSpace(donor.BloodType) ? donor.BloodType.Trim() : null);
+
+            if (string.IsNullOrWhiteSpace(rawBloodType))
+            {
+                await unitOfWork.RollbackTransactionAsync(ct);
+                return BadRequest(new { message = "Blood type is required to confirm arrival." });
+            }
 
             if (!BloodTypes.IsValid(rawBloodType))
             {

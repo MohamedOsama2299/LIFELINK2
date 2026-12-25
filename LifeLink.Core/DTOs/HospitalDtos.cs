@@ -1,12 +1,14 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace LifeLink.Core.DTOs;
 
 public record CreateHospitalDto(
-    string Name,
-    string Address,
-    string PhoneNumber,
-    double Latitude,
-    double Longitude,
-    string? Email = null
+    [Required, StringLength(200, MinimumLength = 2)] string Name,
+    [Required, StringLength(500, MinimumLength = 2)] string Address,
+    [Required, Phone, StringLength(30)] string PhoneNumber,
+    [Range(-90.0, 90.0)] double Latitude,
+    [Range(-180.0, 180.0)] double Longitude,
+    [EmailAddress, StringLength(200)] string? Email = null
 );
 
 public record HospitalResponseDto(

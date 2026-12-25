@@ -65,12 +65,28 @@ builder.Services.AddCors(options =>
 });
 
 // ───── Reverse Proxy / Load Balancer Headers ─────
-// Rate limiter partitions use RemoteIpAddress; forward headers must be trusted first.
+// Rate limiter partitions use RemoteIpAddress; only trust explicitly configured proxies/networks
+// (loopback is trusted by default in ASP.NET Core for local development/testing).
+var configuredKnownProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+var configuredKnownNetworks = builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
+
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
+    foreach (var proxyIp in configuredKnownProxies)
+    {
+        if (System.Net.IPAddress.TryParse(proxyIp, out var ip))
+        {
+            options.KnownProxies.Add(ip);
+        }
+    }
+    foreach (var cidr in configuredKnownNetworks)
+    {
+        if (System.Net.IPNetwork.TryParse(cidr, out var network))
+        {
+            options.KnownIPNetworks.Add(network);
+        }
+    }
 });
 
 // ───── Exception Handling & ProblemDetails (.NET 10) ─────

@@ -52,6 +52,7 @@ public sealed class GlobalExceptionHandler(
         var isExplicitDomainException = exception is BadRequestException
                                                 or ValidationException
                                                 or NotFoundException
+                                                or ConflictException
                                                 or ForbiddenException
                                                 or UnauthorizedException
                                                 or UnauthorizedAccessException
@@ -97,7 +98,7 @@ public sealed class GlobalExceptionHandler(
     {
         return exception switch
         {
-            DbUpdateConcurrencyException => (
+            DbUpdateConcurrencyException or ConflictException => (
                 StatusCodes.Status409Conflict,
                 "Conflict",
                 "The resource was modified or updated concurrently by another operation. Please refresh and try again."

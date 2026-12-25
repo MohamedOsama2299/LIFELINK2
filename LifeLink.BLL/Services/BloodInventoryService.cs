@@ -129,15 +129,68 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
     public Task<bool> TransferStockAsync(TransferStockDto dto, CancellationToken ct = default) =>
         ExecuteInTransactionAsync(async token =>
         {
+            if (dto.FromHospitalId == dto.ToHospitalId)
+            {
+                throw new ArgumentException("Source and destination hospitals must be different.");
+            }
+
+            if (dto.Units <= 0)
+            {
+                throw new ArgumentException("Units to transfer must be greater than zero.");
+            }
+
             var fromHospital = await HospitalRepo.GetByIdAsync(dto.FromHospitalId, token)
                 ?? throw new KeyNotFoundException($"Source hospital with ID {dto.FromHospitalId} was not found.");
             var toHospital = await HospitalRepo.GetByIdAsync(dto.ToHospitalId, token)
                 ?? throw new KeyNotFoundException($"Destination hospital with ID {dto.ToHospitalId} was not found.");
 
             var normalizedType = BloodTypes.Normalize(dto.BloodType);
-            await DeductFromBatchesAsync(dto.FromHospitalId, normalizedType, dto.Units, dto.Notes, token);
-            await AddBatchCoreAsync(dto.ToHospitalId, normalizedType, dto.Units, null, null, dto.Notes, token);
+            var now = DateTime.UtcNow;
 
+            var sourceBatches = (await BatchRepo.FindAsync(
+                    b => b.HospitalId == dto.FromHospitalId &&
+                         b.BloodType == normalizedType &&
+                         !b.IsExpired &&
+                         b.ExpiresAtUtc > now &&
+                         b.Units > 0,
+                    token))
+                .OrderBy(b => b.ExpiresAtUtc)
+                .ToList();
+
+            var available = sourceBatches.Sum(b => b.Units);
+            if (available < dto.Units)
+            {
+                throw new ArgumentException(
+                    $"Insufficient unexpired batch stock at source hospital. Requested {dto.Units} unit(s) but only {available} unit(s) are available.");
+            }
+
+            var remaining = dto.Units;
+            foreach (var srcBatch in sourceBatches)
+            {
+                if (remaining <= 0) break;
+
+                var take = Math.Min(srcBatch.Units, remaining);
+                srcBatch.Units -= take;
+                remaining -= take;
+                BatchRepo.Update(srcBatch);
+
+                var transferNote = string.IsNullOrWhiteSpace(dto.Notes)
+                    ? $"Transferred from Hospital #{fromHospital.Id} ({fromHospital.Name}) [Source Batch #{srcBatch.Id}]"
+                    : $"{dto.Notes} | Transferred from Hospital #{fromHospital.Id} ({fromHospital.Name}) [Source Batch #{srcBatch.Id}]";
+
+                await BatchRepo.AddAsync(new BloodBatch
+                {
+                    HospitalId = toHospital.Id,
+                    BloodType = normalizedType,
+                    Units = take,
+                    CollectedAtUtc = srcBatch.CollectedAtUtc,
+                    ExpiresAtUtc = srcBatch.ExpiresAtUtc,
+                    IsExpired = false,
+                    Notes = transferNote
+                }, token);
+            }
+
+            await unitOfWork.CompleteAsync(token);
             await SyncInventoryWithBatchesAsync(dto.FromHospitalId, normalizedType, token);
             await SyncInventoryWithBatchesAsync(dto.ToHospitalId, normalizedType, token);
             return true;
@@ -209,6 +262,7 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         ExecuteInTransactionAsync(async token =>
         {
             var batch = await AddBatchCoreAsync(hospitalId, bloodType, units, collectedAtUtc, expiresAtUtc, notes, token);
+            await SyncInventoryWithBatchesAsync(hospitalId, batch.BloodType, token);
             var hospital = await HospitalRepo.GetByIdAsync(hospitalId, token);
             return ToBatchDto(batch, hospital?.Name ?? "Unknown Hospital");
         }, ct);
@@ -221,7 +275,7 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
         var now = DateTime.UtcNow;
         var cutoff = now.AddDays(days);
         var batches = await BatchRepo.FindAsync(
-            b => b.HospitalId == hospitalId && !b.IsExpired && b.ExpiresAtUtc > now && b.ExpiresAtUtc <= cutoff,
+            b => b.HospitalId == hospitalId && !b.IsExpired && b.ExpiresAtUtc > now && b.ExpiresAtUtc <= cutoff && b.Units > 0,
             ct);
 
         var hospital = await HospitalRepo.GetByIdAsync(hospitalId, ct);
@@ -351,11 +405,6 @@ public class BloodInventoryService(IUnitOfWork unitOfWork) : IBloodInventoryServ
             var consumed = Math.Min(batch.Units, remaining);
             batch.Units -= consumed;
             remaining -= consumed;
-
-            if (batch.Units == 0)
-            {
-                batch.IsExpired = true;
-            }
 
             batch.Notes = string.IsNullOrWhiteSpace(notes) ? batch.Notes : notes;
             BatchRepo.Update(batch);
