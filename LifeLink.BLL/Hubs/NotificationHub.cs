@@ -46,7 +46,7 @@ public class NotificationHub : Hub
         // 2. Restrict Admin groups
         if (normalizedGroupName.StartsWith("admin") || normalizedGroupName.Contains("admins"))
         {
-            if (!user.IsInRole(AppRoles.Admin))
+            if (!user.IsInRole(AppRoles.Admin) && !user.IsInRole(AppRoles.SuperAdmin))
             {
                 throw new HubException($"Unauthorized: Admin privileges required to join '{groupName}'.");
             }

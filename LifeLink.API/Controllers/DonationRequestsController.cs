@@ -129,6 +129,20 @@ public class DonationRequestsController(
         {
             await BroadcastNewRequestNotificationsAsync(request, currentUserId.Value, ct);
             await unitOfWork.CompleteAsync(ct);
+
+            if (request.UrgencyLevel == UrgencyLevels.Critical || request.UrgencyLevel == UrgencyLevels.Urgent)
+            {
+                _ = hubContext.Clients.Group("admins").SendAsync("EmergencyCreated", new
+                {
+                    id = request.Id,
+                    code = $"EMG-{request.Id:D5}",
+                    bloodType = request.BloodType,
+                    severity = request.UrgencyLevel,
+                    status = "Active",
+                    hospitalName = request.HospitalName ?? "Unspecified",
+                    createdAt = request.CreatedAt
+                }, ct);
+            }
         }
 
         var response = MapToResponseDto(request);

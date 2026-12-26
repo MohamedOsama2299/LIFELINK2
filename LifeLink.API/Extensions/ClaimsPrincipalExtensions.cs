@@ -49,7 +49,10 @@ public static class ClaimsPrincipalExtensions
     /// Returns true if the authenticated user has the Admin role.
     /// </summary>
     public static bool IsAdmin(this ClaimsPrincipal user) =>
-        user.IsInRole("Admin") || string.Equals(user.GetRole(), "Admin", StringComparison.OrdinalIgnoreCase);
+        user.IsInRole(AppRoles.Admin) ||
+        user.IsInRole(AppRoles.SuperAdmin) ||
+        string.Equals(user.GetRole(), AppRoles.Admin, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(user.GetRole(), AppRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Returns true if the authenticated user has the Hospital or HospitalAdmin role.

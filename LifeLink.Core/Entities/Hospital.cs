@@ -6,9 +6,13 @@ namespace LifeLink.Core.Entities;
 public class Hospital : BaseEntity
 {
     public string Name { get; set; } = string.Empty;
+    public string City { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
     public string PhoneNumber { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    public string Status { get; set; } = "Approved";
+    public int BedsCount { get; set; } = 0;
+    public int? FoundedYear { get; set; }
     public double Latitude { get; set; }
     public double Longitude { get; set; }
 

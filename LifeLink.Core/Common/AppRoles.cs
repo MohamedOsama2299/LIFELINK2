@@ -5,14 +5,16 @@ namespace LifeLink.Core.Common;
 /// </summary>
 public static class AppRoles
 {
+    public const string SuperAdmin = "SuperAdmin";
     public const string Admin = "Admin";
+    public const string AdminPortal = SuperAdmin + "," + Admin;
     public const string Hospital = "Hospital";
     public const string HospitalAdmin = "HospitalAdmin";
     public const string Donor = "Donor";
     public const string HospitalStaff = Hospital + "," + HospitalAdmin;
     public const string HospitalStaffOrAdmin = HospitalStaff + "," + Admin;
 
-    public static readonly string[] All = [ Admin, Hospital, HospitalAdmin, Donor ];
+    public static readonly string[] All = [ SuperAdmin, Admin, Hospital, HospitalAdmin, Donor ];
 
     public static bool IsHospitalRole(string? role) =>
         !string.IsNullOrWhiteSpace(role) &&

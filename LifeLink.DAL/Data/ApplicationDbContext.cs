@@ -141,6 +141,21 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .HasFilter("[IsDeleted] = 0");
         });
 
+        modelBuilder.Entity<Hospital>(entity =>
+        {
+            entity.Property(h => h.City)
+                  .HasMaxLength(100)
+                  .HasDefaultValue(string.Empty);
+
+            entity.Property(h => h.Status)
+                  .IsRequired()
+                  .HasMaxLength(20)
+                  .HasDefaultValue("Approved");
+
+            entity.Property(h => h.BedsCount)
+                  .HasDefaultValue(0);
+        });
+
         modelBuilder.Entity<BloodBatch>(entity =>
         {
             entity.Property(bb => bb.BloodType)
