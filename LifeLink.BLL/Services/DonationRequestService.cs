@@ -122,12 +122,8 @@ public class DonationRequestService(
             requestInTransaction.UpdatedAt = now;
             RequestRepo.Update(requestInTransaction);
 
-            var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-                code => DonationRepo.Query().AnyAsync(d => d.PublicCode == code, ct));
-
             var donation = new BloodDonation
             {
-                PublicCode = publicCode,
                 UserId = donorUserId,
                 DonationRequestId = requestInTransaction.Id,
                 BloodType = BloodTypes.Normalize(donorBloodType),

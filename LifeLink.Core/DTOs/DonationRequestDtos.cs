@@ -43,8 +43,7 @@ public record DonationRequestResponseDto(
     DateTime? ExpiresAt = null,
     string Status = "Pending",
     int UnitsNeeded = 1,
-    string? Notes = null,
-    string? PublicCode = null
+    string? Notes = null
 );
 
 /// <summary>

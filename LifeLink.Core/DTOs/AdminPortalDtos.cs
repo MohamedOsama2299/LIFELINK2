@@ -24,8 +24,7 @@ public record AdminHospitalListItemDto(
     int? FoundedYear,
     double Latitude,
     double Longitude,
-    DateTime CreatedAt,
-    string? PublicCode = null
+    DateTime CreatedAt
 );
 
 public record AdminHospitalDetailDto(
@@ -45,8 +44,7 @@ public record AdminHospitalDetailDto(
     int CompletedDonationsCount,
     int TotalBloodUnits,
     DateTime CreatedAt,
-    DateTime? UpdatedAt,
-    string? PublicCode = null
+    DateTime? UpdatedAt
 );
 
 public record AdminCreateHospitalDto(
@@ -104,8 +102,7 @@ public record AdminBloodRequestItemDto(
     int Units,
     string Priority,
     string Status,
-    DateTime CreatedAt,
-    string? PublicCode = null
+    DateTime CreatedAt
 );
 
 public record AdminCreateBloodRequestDto(
@@ -171,8 +168,7 @@ public record AdminDonationItemDto(
     string HospitalName,
     int? HospitalId,
     bool CertificateIssued,
-    DateTime DonationDate,
-    string? PublicCode = null
+    DateTime DonationDate
 );
 
 // ───── Reports & Analytics ─────────────────────────────────────────────────────

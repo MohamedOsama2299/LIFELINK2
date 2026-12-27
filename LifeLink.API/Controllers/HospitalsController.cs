@@ -5,7 +5,6 @@ using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 namespace LifeLink.API.Controllers;
 [ApiController]
 [Route("api/[controller]")]
@@ -29,12 +28,8 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             return BadRequest(ModelState);
         }
 
-        var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-            code => HospitalRepo.Query().AnyAsync(h => h.PublicCode == code, ct));
-
         var hospital = new Hospital
         {
-            PublicCode = publicCode,
             Name = dto.Name?.Trim() ?? string.Empty,
             Address = dto.Address?.Trim() ?? string.Empty,
             PhoneNumber = dto.PhoneNumber?.Trim() ?? string.Empty,
@@ -262,8 +257,7 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             donation.Status,
             donation.IsVerifiedByHospital,
             donation.VerifiedAt,
-            donation.VerifiedByHospitalId,
-            donation.PublicCode
+            donation.VerifiedByHospitalId
         );
 
         return Ok(response);
@@ -341,8 +335,7 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             request.ExpiresAt,
             request.Status,
             request.UnitsNeeded,
-            request.Notes,
-            request.PublicCode
+            request.Notes
         );
 
         return Ok(response);
@@ -356,7 +349,6 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             h.PhoneNumber,
             h.Latitude,
             h.Longitude,
-            h.CreatedAt,
-            h.PublicCode
+            h.CreatedAt
         );
 }

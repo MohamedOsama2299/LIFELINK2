@@ -256,10 +256,6 @@ namespace LifeLink.DAL.Migrations
                     b.Property<string>("Notes")
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("PublicCode")
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -297,10 +293,6 @@ namespace LifeLink.DAL.Migrations
                     b.HasIndex("DonationRequestId")
                         .IsUnique()
                         .HasFilter("[DonationRequestId] IS NOT NULL AND [Status] IN ('Pending', 'Scheduled', 'In-Transit', 'Active') AND [IsDeleted] = 0");
-
-                    b.HasIndex("PublicCode")
-                        .IsUnique()
-                        .HasFilter("[PublicCode] IS NOT NULL");
 
                     b.HasIndex("TargetHospitalId");
 
@@ -548,10 +540,6 @@ namespace LifeLink.DAL.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("PublicCode")
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -578,10 +566,6 @@ namespace LifeLink.DAL.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("HospitalId");
-
-                    b.HasIndex("PublicCode")
-                        .IsUnique()
-                        .HasFilter("[PublicCode] IS NOT NULL");
 
                     b.HasIndex("UserId");
 
@@ -642,10 +626,6 @@ namespace LifeLink.DAL.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("PublicCode")
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
                     b.Property<string>("Status")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -657,10 +637,6 @@ namespace LifeLink.DAL.Migrations
                         .HasColumnType("datetime2");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("PublicCode")
-                        .IsUnique()
-                        .HasFilter("[PublicCode] IS NOT NULL");
 
                     b.ToTable("Hospitals");
                 });
@@ -861,10 +837,6 @@ namespace LifeLink.DAL.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("PublicCode")
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
                     b.Property<string>("RefreshToken")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
@@ -898,10 +870,6 @@ namespace LifeLink.DAL.Migrations
                     b.HasIndex("NationalId")
                         .IsUnique()
                         .HasFilter("[NationalId] IS NOT NULL AND [IsDeleted] = 0");
-
-                    b.HasIndex("PublicCode")
-                        .IsUnique()
-                        .HasFilter("[PublicCode] IS NOT NULL");
 
                     b.ToTable("Users");
                 });

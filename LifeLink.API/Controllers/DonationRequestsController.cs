@@ -7,7 +7,6 @@ using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.EntityFrameworkCore;
 
 using LifeLink.BLL.Hubs;
 using Microsoft.AspNetCore.SignalR;
@@ -100,12 +99,8 @@ public class DonationRequestsController(
             ? dto.ContactPhone.Trim()
             : targetHospital?.PhoneNumber;
 
-        var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-            code => RequestRepo.Query().AnyAsync(r => r.PublicCode == code, ct));
-
         var request = new DonationRequest
         {
-            PublicCode = publicCode,
             UserId    = currentUserId.Value,
             PatientName = dto.PatientName,
             BloodType   = normalizedBloodType,
@@ -1115,8 +1110,7 @@ public class DonationRequestsController(
             dr.ExpiresAt,
             dr.Status,
             dr.UnitsNeeded,
-            dr.Notes,
-            dr.PublicCode
+            dr.Notes
         );
 
     // ── Notification broadcast ───────────────────────────────────────────────────────

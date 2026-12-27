@@ -50,8 +50,7 @@ public record UserResponseDto(
     bool IsActive = true,
     string? MedicalHistory = null,
     Gender Gender = Gender.Male,
-    string NationalId = "",
-    string? PublicCode = null
+    string NationalId = ""
 );
 
 public record NearbyDonorDto(

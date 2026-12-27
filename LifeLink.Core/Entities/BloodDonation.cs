@@ -8,7 +8,6 @@ namespace LifeLink.Core.Entities;
 public class BloodDonation : BaseEntity
 {
     public string BloodType { get; set; } = string.Empty;
-    public string? PublicCode { get; set; }
     public int UnitsDonated { get; set; } = 1;
     public DateTime DonationDate { get; set; } = DateTime.UtcNow;
     public string Status { get; set; } = "Completed";       // "Scheduled", "Completed", "Cancelled"

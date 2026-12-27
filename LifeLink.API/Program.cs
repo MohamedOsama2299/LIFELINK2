@@ -413,7 +413,6 @@ if (app.Environment.IsDevelopment())
 
         var adminUser = new User
         {
-            PublicCode = PublicCodeGenerator.Generate(),
             FullName = adminFullName,
             Email = adminEmail.Trim().ToLowerInvariant(),
             BloodType = "O+",

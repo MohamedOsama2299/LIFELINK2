@@ -91,8 +91,7 @@ public class AdminPortalService(
             FoundedYear: h.FoundedYear,
             Latitude: h.Latitude,
             Longitude: h.Longitude,
-            CreatedAt: h.CreatedAt,
-            PublicCode: h.PublicCode
+            CreatedAt: h.CreatedAt
         )).ToList();
 
         return new AdminPagedResultDto<AdminHospitalListItemDto>(items, totalCount, page, pageSize, totalPages);
@@ -110,12 +109,8 @@ public class AdminPortalService(
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-            code => HospitalRepo.Query().AnyAsync(h => h.PublicCode == code, ct));
-
         var hospital = new Hospital
         {
-            PublicCode = publicCode,
             Name = dto.Name.Trim(),
             City = dto.City?.Trim() ?? string.Empty,
             Address = dto.Address.Trim(),
@@ -251,8 +246,7 @@ public class AdminPortalService(
             CompletedDonationsCount: completedDonations,
             TotalBloodUnits: totalBloodUnits,
             CreatedAt: h.CreatedAt,
-            UpdatedAt: h.UpdatedAt,
-            PublicCode: h.PublicCode
+            UpdatedAt: h.UpdatedAt
         );
     }
 
@@ -333,8 +327,7 @@ public class AdminPortalService(
             Units: r.UnitsNeeded,
             Priority: r.UrgencyLevel,
             Status: r.Status,
-            CreatedAt: r.CreatedAt,
-            PublicCode: r.PublicCode
+            CreatedAt: r.CreatedAt
         )).ToList();
 
         return new AdminPagedResultDto<AdminBloodRequestItemDto>(items, totalCount, page, pageSize, totalPages);
@@ -374,12 +367,8 @@ public class AdminPortalService(
                 ?? throw new NotFoundException($"Hospital with ID {dto.HospitalId.Value} was not found.");
         }
 
-        var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-            code => RequestRepo.Query().AnyAsync(r => r.PublicCode == code, ct));
-
         var request = new DonationRequest
         {
-            PublicCode = publicCode,
             UserId = adminUserId,
             PatientName = dto.PatientName.Trim(),
             BloodType = BloodTypes.Normalize(dto.BloodType),
@@ -414,8 +403,7 @@ public class AdminPortalService(
             Units: request.UnitsNeeded,
             Priority: request.UrgencyLevel,
             Status: request.Status,
-            CreatedAt: request.CreatedAt,
-            PublicCode: request.PublicCode
+            CreatedAt: request.CreatedAt
         );
     }
 
@@ -700,8 +688,7 @@ public class AdminPortalService(
             HospitalName: hospitalName,
             HospitalId: hospitalId,
             CertificateIssued: d.Status == DonationStatuses.Completed && d.IsVerifiedByHospital,
-            DonationDate: d.DonationDate,
-            PublicCode: d.PublicCode
+            DonationDate: d.DonationDate
         );
     }
 

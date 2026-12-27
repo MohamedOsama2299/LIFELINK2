@@ -50,8 +50,7 @@ public class UsersController(
             u.IsActive,
             u.MedicalHistory,
             u.Gender,
-            u.NationalId ?? string.Empty,
-            u.PublicCode
+            u.NationalId ?? string.Empty
         ));
 
         return Ok(result);
@@ -86,8 +85,7 @@ public class UsersController(
             user.IsActive,
             user.MedicalHistory,
             user.Gender,
-            user.NationalId ?? string.Empty,
-            user.PublicCode
+            user.NationalId ?? string.Empty
         ));
     }
 
@@ -236,12 +234,8 @@ public class UsersController(
             }
         }
 
-        var publicCode = await PublicCodeGenerator.GenerateUniqueAsync(
-            code => UserRepo.Query().AnyAsync(u => u.PublicCode == code, ct));
-
         var user = new User
         {
-            PublicCode = publicCode,
             FullName = dto.FullName,
             Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber,
@@ -285,8 +279,7 @@ public class UsersController(
             user.IsActive,
             user.MedicalHistory,
             user.Gender,
-            user.NationalId ?? string.Empty,
-            user.PublicCode
+            user.NationalId ?? string.Empty
         );
 
         return CreatedAtAction(nameof(GetById), new { id = user.Id }, response);

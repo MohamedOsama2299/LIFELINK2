@@ -64,13 +64,6 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .HasMaxLength(50)
                   .HasDefaultValue("Donor");
 
-            entity.Property(u => u.PublicCode)
-                  .HasMaxLength(20);
-
-            entity.HasIndex(u => u.PublicCode)
-                  .IsUnique()
-                  .HasFilter("[PublicCode] IS NOT NULL");
-
             entity.Property(u => u.NationalId)
                   .HasMaxLength(14);
 
@@ -150,13 +143,6 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Hospital>(entity =>
         {
-            entity.Property(h => h.PublicCode)
-                  .HasMaxLength(20);
-
-            entity.HasIndex(h => h.PublicCode)
-                  .IsUnique()
-                  .HasFilter("[PublicCode] IS NOT NULL");
-
             entity.Property(h => h.City)
                   .HasMaxLength(100)
                   .HasDefaultValue(string.Empty);
@@ -191,13 +177,6 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<DonationRequest>(entity =>
         {
-            entity.Property(dr => dr.PublicCode)
-                  .HasMaxLength(20);
-
-            entity.HasIndex(dr => dr.PublicCode)
-                  .IsUnique()
-                  .HasFilter("[PublicCode] IS NOT NULL");
-
             entity.Property(dr => dr.Latitude)
                   .HasPrecision(9, 6);
 
@@ -223,13 +202,6 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<BloodDonation>(entity =>
         {
-            entity.Property(bd => bd.PublicCode)
-                  .HasMaxLength(20);
-
-            entity.HasIndex(bd => bd.PublicCode)
-                  .IsUnique()
-                  .HasFilter("[PublicCode] IS NOT NULL");
-
             // RowVersion maps to SQL Server rowversion / timestamp column
             entity.Property(bd => bd.RowVersion)
                   .IsRowVersion()
