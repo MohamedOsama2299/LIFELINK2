@@ -39,7 +39,7 @@ public class AuthController(IAuthService authService) : ControllerBase
     /// </summary>
     /// <param name="dto">Hospital registration payload.</param>
     /// <param name="ct">Cancellation token.</param>
-    [Authorize(Roles = AppRoles.Admin)]
+    [AllowAnonymous]
     [HttpPost("register-hospital")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
