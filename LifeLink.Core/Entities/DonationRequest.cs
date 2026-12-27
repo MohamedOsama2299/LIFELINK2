@@ -8,6 +8,7 @@ namespace LifeLink.Core.Entities;
 public class DonationRequest : BaseEntity
 {
     public string PatientName { get; set; } = string.Empty;
+    public string? PublicCode { get; set; }
     public string BloodType { get; set; } = string.Empty;       // e.g. "A+", "O-", "AB+"
     public int UnitsNeeded { get; set; } = 1;
     public string UrgencyLevel { get; set; } = "Normal";       // "Normal", "Urgent", "Critical"

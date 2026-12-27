@@ -21,7 +21,8 @@ public record DonationResponseDto(
     string Status = "Completed",
     bool IsVerifiedByHospital = false,
     DateTime? VerifiedAt = null,
-    int? VerifiedByHospitalId = null
+    int? VerifiedByHospitalId = null,
+    string? PublicCode = null
 );
 
 /// <summary>

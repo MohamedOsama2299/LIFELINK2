@@ -18,7 +18,8 @@ public record HospitalResponseDto(
     string PhoneNumber,
     double Latitude,
     double Longitude,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? PublicCode = null
 );
 
 public record NearbyHospitalDto(

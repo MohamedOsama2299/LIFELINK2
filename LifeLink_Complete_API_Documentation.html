@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>التوثيق الشامل لواجهات برمجة التطبيقات — LifeLink API</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #0b1220;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #ef4444;
+      --accent-soft: rgba(239, 68, 68, 0.14);
+      --blue: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --purple: #a78bfa;
+      --code-bg: #090d16;
+    }
+
+    @media print {
+      :root {
+        --bg: #ffffff;
+        --surface: #ffffff;
+        --surface-alt: #f8fafc;
+        --border: #cbd5e1;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #dc2626;
+        --accent-soft: #fee2e2;
+        --blue: #0284c7;
+        --green: #059669;
+        --amber: #d97706;
+        --purple: #7c3aed;
+        --code-bg: #f1f5f9;
+      }
+      body { background: #fff !important; color: #0f172a !important; font-size: 10.5pt; }
+      .no-print { display: none !important; }
+      .card, table { break-inside: avoid; page-break-inside: avoid; }
+      h2 { break-before: page; page-break-before: always; }
+      h2.first-section { break-before: auto; page-break-before: auto; }
+      a { color: inherit; text-decoration: none; }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 28px 24px 64px;
+    }
+
+    header.hero {
+      background: linear-gradient(135deg, rgba(239, 68, 68, 0.16), rgba(56, 189, 248, 0.12));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 28px;
+    }
+
+    header.hero h1 {
+      margin: 0 0 8px;
+      font-size: 2rem;
+      color: var(--text);
+    }
+
+    header.hero p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 1rem;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+
+    .stat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      text-align: center;
+    }
+
+    .stat-box .num {
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--accent);
+      display: block;
+    }
+
+    .stat-box .lbl {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 24px;
+      margin-bottom: 28px;
+    }
+
+    .toc h3 { margin-top: 0; margin-bottom: 10px; }
+    .toc ul {
+      margin: 0;
+      padding-right: 20px;
+      columns: 2;
+    }
+    .toc a { color: var(--blue); text-decoration: none; }
+    .toc a:hover { text-decoration: underline; }
+
+    h2 {
+      border-right: 5px solid var(--accent);
+      padding-right: 12px;
+      margin-top: 38px;
+      margin-bottom: 16px;
+      font-size: 1.45rem;
+    }
+
+    h3 {
+      margin-top: 24px;
+      margin-bottom: 10px;
+      font-size: 1.15rem;
+      color: var(--blue);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 22px;
+      margin-bottom: 18px;
+    }
+
+    code {
+      font-family: Consolas, "Courier New", monospace;
+      background: var(--code-bg);
+      color: var(--blue);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.88em;
+      direction: ltr;
+      unicode-bidi: embed;
+    }
+
+    .ltr {
+      direction: ltr;
+      unicode-bidi: embed;
+      display: inline-block;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 22px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      border: 1px solid var(--border);
+      padding: 9px 11px;
+      text-align: right;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-alt);
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-family: Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      direction: ltr;
+    }
+    .GET { background: rgba(56, 189, 248, 0.16); color: var(--blue); }
+    .POST { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+    .PUT { background: rgba(251, 191, 36, 0.16); color: var(--amber); }
+    .PATCH { background: rgba(167, 139, 250, 0.18); color: var(--purple); }
+    .DELETE { background: rgba(239, 68, 68, 0.18); color: var(--accent); }
+
+    .flow-step {
+      padding: 8px 12px;
+      border-right: 3px solid var(--blue);
+      margin-bottom: 8px;
+      background: var(--surface-alt);
+      border-radius: 6px;
+    }
+
+    .print-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 18px;
+      font-weight: 700;
+      cursor: pointer;
+      float: left;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <button class="print-btn no-print" onclick="window.print()">طباعة / حفظ كـ PDF (Ctrl+P)</button>
+      <h1>التوثيق المعماري والبرمجي الشامل — منصة LifeLink</h1>
+      <p>مرجع متكامل للبنية المعمارية، الصلاحيات، مسارات العمل، كافة نقاط النهاية (<span class="ltr">API Endpoints</span>)، وأحداث <span class="ltr">SignalR</span> الفورية.</p>
+      <div class="stats-grid">
+        <div class="stat-box"><span class="num">4</span><span class="lbl">مشاريع Clean Architecture</span></div>
+        <div class="stat-box"><span class="num">14</span><span class="lbl">وحدات تحكم (Controllers)</span></div>
+        <div class="stat-box"><span class="num">95</span><span class="lbl">دالة Action (96 مسار HTTP)</span></div>
+        <div class="stat-box"><span class="num">2</span><span class="lbl">موزعات SignalR فورية</span></div>
+        <div class="stat-box"><span class="num">4</span><span class="lbl">مهام Hangfire مجدولة</span></div>
+      </div>
+    </header>
+
+    <nav class="toc">
+      <h3>فهرس المحتويات</h3>
+      <ul>
+        <li><a href="#arch">1. البنية المعمارية والتقنيات المستخدمة</a></li>
+        <li><a href="#auth-matrix">2. نظام المصادقة والأدوار ومصفوفة الصلاحيات</a></li>
+        <li><a href="#workflows">3. مسارات العمل الكاملة (End-to-End Workflows)</a></li>
+        <li><a href="#endpoints">4. الدليل الكامل لجميع نقاط النهاية (14 Controller)</a></li>
+        <li><a href="#signalr">5. موزعات SignalR والأحداث الفورية والمهام الخلفية</a></li>
+      </ul>
+    </nav>
+
+    <!-- 1. ARCHITECTURE -->
+    <h2 id="arch" class="first-section">1. البنية المعمارية والتقنيات المستخدمة (System Architecture &amp; Tech Stack)</h2>
+    <div class="card">
+      <p>تم بناء منصة <strong>LifeLink</strong> باستخدام <strong>.NET 10 / ASP.NET Core Web API</strong> وفق نمط <strong>Clean Architecture</strong> مقسّمة إلى 4 مشاريع مستقلة داخل الحل <code>LifeLink.slnx</code>:</p>
+      <table>
+        <thead>
+          <tr><th>المشروع</th><th>المسؤولية الأساسية</th><th>أبرز المكونات</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>LifeLink.Core</code></td>
+            <td>طبقة النطاق (Domain) والكيانات والواجهات المشتركة دون أي اعتماديات خارجية.</td>
+            <td>Entities (14 كيانًا)، DTOs، Enums (<code>Gender</code>)، الثوابت (<code>AppRoles</code>، <code>BloodTypes</code>، <code>UrgencyLevels</code>، <code>DonationStatuses</code>)، الاستثناءات (<code>DomainExceptions</code>)، وواجهات الخدمات والمستودعات.</td>
+          </tr>
+          <tr>
+            <td><code>LifeLink.DAL</code></td>
+            <td>طبقة الوصول للبيانات وإعدادات EF Core وقاعدة البيانات.</td>
+            <td><code>ApplicationDbContext</code>، <code>GenericRepository&lt;T&gt;</code>، <code>UnitOfWork</code> (مع دعم المعاملات <code>BeginTransactionAsync</code> و<code>Query()</code>)، وملفات Migrations.</td>
+          </tr>
+          <tr>
+            <td><code>LifeLink.BLL</code></td>
+            <td>طبقة منطق الأعمال والخدمات الفورية والذكاء الاصطناعي.</td>
+            <td><code>AuthService</code>، <code>AdminPortalService</code>، <code>AdminService</code>، <code>DashboardService</code>، <code>DonationRequestService</code>، <code>BloodInventoryService</code>، <code>BloodExchangeService</code>، <code>EligibilityService</code>، <code>NotificationService</code>، <code>BackgroundJobService</code>، <code>AiAgentService</code>، <code>AiChatService</code>، وSignalR Hubs.</td>
+          </tr>
+          <tr>
+            <td><code>LifeLink.API</code></td>
+            <td>طبقة العرض واستقبال طلبات HTTP وإعدادات الأمان والـ Middleware.</td>
+            <td>14 Controller، <code>GlobalExceptionHandler</code> (RFC 7807 ProblemDetails)، <code>HangfireAdminAuthorizationFilter</code>، سياسات CORS وRate Limiting، وScalar/Swagger.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>التقنيات الأساسية:</strong> SQL Server مع EF Core 10 (فلاتر حذف ناعم <code>!IsDeleted</code> + فهارس فريدة مفلترة + <code>RowVersion</code> لمنع التضارب المتزامن)، مصادقة JWT Bearer مع تدوير التوكن (<code>RefreshToken</code>) ونسخة التوكن (<code>TokenVersion</code>)، Hangfire للمهام المجدولة، وSignalR للتنبيهات وتتبع الموقع لحظيًا.</p>
+    </div>
+
+    <!-- 2. AUTH & ACCESS MATRIX -->
+    <h2 id="auth-matrix">2. نظام المصادقة والأدوار ومصفوفة الصلاحيات</h2>
+    <div class="card">
+      <p>تعتمد المصادقة على <strong>JWT Bearer</strong> (مدة صلاحية قصيرة عبر <code>AccessTokenExpirationMinutes</code>، مع <code>RefreshToken</code> للتجديد والتدوير). يتم التحقق من كل طلب في <code>JwtBearerEvents.OnTokenValidated</code> عبر مطابقة <code>user.IsActive</code> و<code>user.TokenVersion</code> المخزن مؤقتًا في <code>IMemoryCache</code> (5 دقائق ويُحذف فورًا عند إبطال التوكن أو تعطيل الحساب أو تغيير الدور). كما تم تجريد بيانات PII الحساسة (مثل البريد والرقم القومي وفصيلة الدم) من مطالبات الـ JWT.</p>
+      <ul>
+        <li><code>SuperAdmin</code> و<code>Admin</code>: صلاحيات شاملة على النظام وبوابة الإدارة العالمية (<code>/api/admin/*</code> و<code>/api/Admin/*</code> و<code>/api/Users/*</code> و<code>/hangfire</code>).</li>
+        <li><code>HospitalAdmin</code> و<code>Hospital</code>: صلاحيات محصورة بمستشفى المستخدم عبر مطالبة <code>hospital_id</code> داخل الـ JWT (يُمنع الوصول لمستشفيات أخرى برمز <code>403 Forbidden</code>).</li>
+        <li><code>Donor</code>: حساب المتبرع/المستخدم العادي؛ ينشئ طلبات تبرع، يقبل الطلبات المتوافقة، يحجز مواعيد، ويتابع تبرعاته وإشعاراته.</li>
+      </ul>
+      <table>
+        <thead>
+          <tr><th>الوحدة / Controller</th><th>المسار الأساسي</th><th><code>SuperAdmin / Admin</code></th><th><code>HospitalAdmin / Hospital</code></th><th><code>Donor</code></th><th>ملاحظات الأمان والنطاق</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>AuthController</code></td><td><code>/api/Auth</code></td><td>كامل (+ <code>register-hospital</code>)</td><td>تسجيل دخول/تجديد/إبطال</td><td>تسجيل ذاتي + دخول</td><td>مقيد بـ <code>auth-limiter</code> (10 طلبات/دقيقة لكل IP)</td></tr>
+          <tr><td><code>AdminPortalController</code></td><td><code>/api/admin</code></td><td>كامل الصلاحيات</td><td>ممنوع (<code>403</code>)</td><td>ممنوع (<code>403</code>)</td><td>بوابة الإدارة العالمية غير مقيدة بـ <code>HospitalId</code></td></tr>
+          <tr><td><code>AdminDashboardController</code></td><td><code>/api/Admin</code></td><td><code>Admin</code> فقط</td><td>ممنوع (<code>403</code>)</td><td>ممنوع (<code>403</code>)</td><td>ملخصات النظام والتقارير وإدارة حالة المستخدمين</td></tr>
+          <tr><td><code>UsersController</code></td><td><code>/api/Users</code></td><td>كامل الصلاحيات</td><td>الأهلية والبحث القريب فقط</td><td>أهليته + بحث قريب بشرط طلب نشط</td><td>تقييد PII المتبرعين غير المرتبطين بالمستشفى</td></tr>
+          <tr><td><code>HospitalsController</code></td><td><code>/api/Hospitals</code></td><td>كامل الصلاحيات</td><td>تعيين الطلبات وتأكيد الاستلام لمستشفاه</td><td>قراءة المستشفيات فقط</td><td>إنشاء مستشفى مقصور على <code>Admin</code></td></tr>
+          <tr><td><code>HospitalDashboardController</code></td><td><code>/api/hospital-dashboard</code></td><td>مسموح (بتمرير <code>hospitalId</code>)</td><td>مقصور على مستشفاه من JWT</td><td>ممنوع (<code>403</code>)</td><td>لوحة المستشفى المجمّعة</td></tr>
+          <tr><td><code>BloodInventoryController</code></td><td><code>/api/BloodInventory</code></td><td>كامل الصلاحيات</td><td>مقصور على مستشفاه فقط</td><td>ممنوع (<code>403</code>)</td><td>مربوط بدفتر الدفعات <code>BloodBatch</code></td></tr>
+          <tr><td><code>BloodExchangeController</code></td><td><code>/api/blood-exchange</code></td><td>مسموح (مع <code>hospitalId</code>)</td><td>مقصور على مستشفاه</td><td>ممنوع (<code>403</code>)</td><td>صرف واستبدال الدم بآلية FIFO</td></tr>
+          <tr><td><code>AppointmentSlotsController</code></td><td><code>/api/appointmentslots</code></td><td>إدارة وحجز</td><td>إدارة مواعيد مستشفاه وتأكيد الحضور</td><td>استعراض المتاح وحجز/إلغاء حجزه</td><td>بحد أقصى حجز مستقبلي نشط واحد للمتبرع</td></tr>
+          <tr><td><code>DonationRequestsController</code></td><td><code>/api/DonationRequests</code></td><td>كامل الصلاحيات</td><td>إلغاء/إتمام طلبات مستشفاه</td><td>إنشاء، استعراض، قبول/رفض، تتبع</td><td>مقيد بـ <code>request-create-limiter</code> (5/دقيقة)</td></tr>
+          <tr><td><code>DonationsController</code></td><td><code>/api/Donations</code></td><td>كامل الصلاحيات</td><td>تبرعات مستشفاه فقط</td><td>تبرعاته وإعادة التوجيه للمخزون العام</td><td>تحقق صارم من الملكية والتوافق</td></tr>
+          <tr><td><code>NotificationsController</code></td><td><code>/api/Notifications</code></td><td>إشعاراته فقط</td><td>إشعاراته فقط</td><td>إشعاراته فقط</td><td>عزل تام بـ <code>User.GetUserId()</code></td></tr>
+          <tr><td><code>AiAgentController</code></td><td><code>/api/ai-agent</code></td><td>كامل الصلاحيات</td><td>مسموح</td><td>ممنوع عن المخزون (<code>403</code>)؛ الحجز متاح</td><td>منع تسرب أرصدة المخزون للمتبرعين</td></tr>
+          <tr><td><code>AiChatController</code></td><td><code>/api/ai-chat</code></td><td>مسموح</td><td>مسموح</td><td>مسموح</td><td>مقيد بـ <code>ai-chat-limiter</code> (20/دقيقة لكل مستخدم)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 3. WORKFLOWS -->
+    <h2 id="workflows">3. مسارات العمل الكاملة (End-to-End Workflows)</h2>
+    <div class="card">
+      <h3>أ. تسجيل المتبرع وتسجيل الدخول</h3>
+      <div class="flow-step">1. يرسل العميل <code>POST /api/Auth/register-donor</code> بكامل البيانات (بما فيها <code>NationalId</code> و<code>BloodType</code> و<code>Gender</code>). يتم التحقق من عدم تكرار البريد والرقم القومي وتشفير كلمة المرور عبر <code>IPasswordHasher&lt;User&gt;</code>.</div>
+      <div class="flow-step">2. عند الدخول عبر <code>POST /api/Auth/login</code>، يتم التحقق من كلمة المرور و<code>IsActive</code> (لا يُمنع الدخول إذا كان <code>IsRefreshTokenRevoked == true</code>)، ثم يُصدر <code>Token</code> جديد مع <code>token_version</code> ويُحفظ <code>RefreshToken</code> جديد.</div>
+      <div class="flow-step">3. عند التجديد عبر <code>POST /api/Auth/refresh-token</code>، تعمل العملية داخل معاملة <code>ReadCommitted</code> مع إعادة المحاولة حتى 3 مرات، وإذا اُكتشف استخدام توكن مُبطل يتم إبطال كافة جلسات المستخدم فورًا (Reuse Detection).</div>
+
+      <h3>ب. إنشاء طلب تبرع بالدم (User مقابل HospitalAdmin مقابل Admin Portal)</h3>
+      <div class="flow-step">• <strong>المستخدم/المتبرع:</strong> عبر <code>POST /api/DonationRequests</code> (يتم تطبيع الأولوية <code>UrgencyLevels</code> وفصيلة الدم <code>BloodTypes</code>، والتحقق من عدم كون <code>ExpiresAt</code> في الماضي، ثم إرسال تنبيهات للمتبرعين المتوافقين والأهليين في نطاق 50 كم).</div>
+      <div class="flow-step">• <strong>المستشفى:</strong> يمكنه تعيين الطلب لمستشفاه عبر <code>POST /api/Hospitals/requests/{requestId}/assign</code>.</div>
+      <div class="flow-step">• <strong>بوابة الإدارة (Admin Portal):</strong> عبر <code>POST /api/admin/blood-requests</code> لإنشاء طلب عام لأي مستشفى، مع بث فوري عبر SignalR لمجموعة <code>"admins"</code> إذا كانت الأولوية <code>Urgent</code> أو <code>Critical</code>.</div>
+
+      <h3>ج. قبول المتبرع، الإتمام، وتحديث المخزون والشهادة</h3>
+      <div class="flow-step">1. يقبل المتبرع الطلب عبر <code>POST /api/DonationRequests/{id}/respond</code> أو <code>/accept</code> أو <code>POST /api/Donations</code> عبر الدالة الموحدة <code>CreateAcceptedDonationAsync</code> (داخل معاملة <code>Serializable</code> لمنع قبول متبرعين لنفس الطلب).</div>
+      <div class="flow-step">2. يشارك المتبرع موقعه الحي عبر <code>POST /api/DonationRequests/{id}/live-location</code> أو <code>LocationHub</code> مما ينقل الطلب إلى <code>In-Transit</code>.</div>
+      <div class="flow-step">3. عند وصول المتبرع، تُتمّ المستشفى العملية عبر <code>POST /api/DonationRequests/{requestId}/complete</code> أو <code>POST /api/Hospitals/donations/{id}/verify-receipt</code> أو <code>POST /api/appointmentslots/{id}/confirm-arrival</code>: يتغيّر التبرع إلى <code>Completed</code>، ويُحدّث <code>LastDonationDate</code> (فترة انتظار 90 يومًا)، وتُضاف دفعة دم جديدة لمدة 35 يومًا في <code>BloodBatch</code>، وتُصدر شهادة التبرع (<code>CertificateIssued = IsVerifiedByHospital</code>).</div>
+      <div class="flow-step">4. في حال إتمام الطلب يدويًا عبر <code>PUT /api/DonationRequests/{id}/fulfill</code>، يتم إلغاء أي تبرع نشط مرتبط بالطلب في نفس المعاملة وإشعار المتبرع فورًا.</div>
+
+      <h3>د. دورة حياة الطوارئ والبث الفوري (SignalR)</h3>
+      <div class="flow-step">• عند إنشاء طلب <code>Urgent</code> أو <code>Critical</code>، يبث الخادم حدث <code>EmergencyCreated</code> لمجموعة <code>"admins"</code> في <code>NotificationHub</code>.</div>
+      <div class="flow-step">• تستعرض الإدارة الحالات عبر <code>GET /api/admin/emergencies</code> (بحالات <code>Active</code>، <code>Responding</code>، <code>Resolved</code>)، وعند الحل عبر <code>PATCH /api/admin/emergencies/{id}/resolve</code> يُغلق الطلب وتُحدّث التبرعات غير المكتملة ويُبث حدث <code>EmergencyResolved</code> لمجموعة <code>"admins"</code>.</div>
+
+      <h3>هـ. انضمام وإدارة المستشفيات (<code>Pending</code> → <code>Approved</code> / <code>Disabled</code>)</h3>
+      <div class="flow-step">• تُدار المستشفيات عالميًا عبر <code>/api/admin/hospitals</code>: الإنشاء والتعديل، والموافقة عبر <code>PATCH /approve</code> (تمنع الموافقة المكررة برمز <code>409</code>)، والتعطيل عبر <code>PATCH /disable</code> (يمنع التعطيل المكرر برمز <code>409</code>)، والحذف عبر <code>DELETE</code> (يرفض برمز <code>409</code> في حال وجود موظفين أو طلبات أو مخزون مرتبط).</div>
+    </div>
+
+    <!-- 4. COMPLETE ENDPOINT CATALOG -->
+    <h2 id="endpoints">4. الدليل الكامل لجميع نقاط النهاية (Complete Endpoint Catalog)</h2>
+
+    <!-- 4.1 AuthController -->
+    <h3>4.1 AuthController — <code>/api/Auth</code> (8 نقاط نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات (Query / Body)</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/register-donor</code></td><td><code>AllowAnonymous</code></td><td>تسجيل حساب متبرع جديد وإصدار JWT.</td><td><code>RegisterDonorDto</code>: <code>FullName</code>, <code>Email</code>, <code>Password</code>, <code>BloodType</code>, <code>PhoneNumber</code>, <code>Gender</code>, <code>NationalId</code>, <code>DateOfBirth</code>, <code>Latitude?</code>, <code>Longitude?</code></td><td><code>200</code> (<code>AuthResponseDto</code>), <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/register-hospital</code></td><td><code>Admin</code></td><td>إنشاء حساب مدير مستشفى وربطه بمستشفى.</td><td><code>RegisterHospitalDto</code>: <code>FullName</code>, <code>Email</code>, <code>Password</code>, <code>HospitalId</code>, <code>NationalId</code>, <code>PhoneNumber</code>, <code>BloodType</code></td><td><code>200</code> (<code>AuthResponseDto</code>), <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/login</code></td><td><code>AllowAnonymous</code></td><td>تسجيل الدخول بالبريد وكلمة المرور.</td><td><code>LoginDto</code>: <code>Email</code>, <code>Password</code></td><td><code>200</code> (<code>AuthResponseDto</code>), <code>401</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/forgot-password</code></td><td><code>AllowAnonymous</code></td><td>إرسال رمز OTP من 6 أرقام عبر البريد (مع تهدئة 60 ثانية).</td><td><code>ForgotPasswordDto</code>: <code>Email</code></td><td><code>200</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/verify-reset-code</code></td><td><code>AllowAnonymous</code></td><td>التحقق من رمز OTP واستهلاكه لمرة واحدة فقط.</td><td><code>VerifyResetCodeDto</code>: <code>Email</code>, <code>ResetToken</code></td><td><code>200</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/reset-password</code></td><td><code>AllowAnonymous</code></td><td>تعيين كلمة مرور جديدة وإبطال الجلسات القديمة ورفع <code>TokenVersion</code>.</td><td><code>ResetPasswordDto</code>: <code>Email</code>, <code>ResetToken</code>, <code>NewPassword</code></td><td><code>200</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/refresh-token</code></td><td><code>AllowAnonymous</code></td><td>تدوير Refresh Token ذريًا مع كشف إعادة الاستخدام.</td><td><code>RefreshTokenRequestDto</code>: <code>Token</code>, <code>RefreshToken</code></td><td><code>200</code> (<code>AuthResponseDto</code>), <code>401</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Auth/revoke-token</code></td><td><code>AllowAnonymous</code></td><td>إبطال Refresh Token ورفع <code>TokenVersion</code> لتسجيل الخروج الفوري.</td><td><code>RevokeTokenRequestDto</code>: <code>RefreshToken</code></td><td><code>200</code>, <code>400</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.2 AdminPortalController -->
+    <h3>4.2 AdminPortalController — <code>/api/admin</code> (18 نقطة نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات (Query / Body)</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/hospitals</code></td><td><code>SuperAdmin,Admin</code></td><td>قائمة المستشفيات مع البحث والحالة والترقيم.</td><td>Query: <code>search</code>, <code>status</code>, <code>page</code>, <code>pageSize</code></td><td><code>200</code> (<code>AdminPagedResultDto&lt;AdminHospitalListItemDto&gt;</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/hospitals/{id}</code></td><td><code>SuperAdmin,Admin</code></td><td>تفاصيل مستشفى شاملة مع إحصاءات الموظفين والمخزون.</td><td>Route: <code>id</code></td><td><code>200</code> (<code>AdminHospitalDetailDto</code>), <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/admin/hospitals</code></td><td><code>SuperAdmin,Admin</code></td><td>إضافة مستشفى جديد من بوابة الإدارة.</td><td><code>AdminCreateHospitalDto</code>: <code>Name</code>, <code>City?</code>, <code>Address</code>, <code>PhoneNumber</code>, <code>Email?</code>, <code>BedsCount</code>, <code>FoundedYear?</code>, <code>Latitude</code>, <code>Longitude</code></td><td><code>201</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/admin/hospitals/{id}</code></td><td><code>SuperAdmin,Admin</code></td><td>تحديث بيانات وسعة المستشفى.</td><td><code>AdminUpdateHospitalDto</code> (نفس الحقول أعلاه)</td><td><code>200</code>, <code>400</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge PATCH">PATCH</span> <code>/api/admin/hospitals/{id}/approve</code></td><td><code>SuperAdmin,Admin</code></td><td>اعتماد مستشفى معلق أو معطل.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge PATCH">PATCH</span> <code>/api/admin/hospitals/{id}/disable</code></td><td><code>SuperAdmin,Admin</code></td><td>تعطيل مستشفى نشط.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge DELETE">DELETE</span> <code>/api/admin/hospitals/{id}</code></td><td><code>SuperAdmin,Admin</code></td><td>حذف ناعم لمستشفى بدون ارتباطات مانعة.</td><td>Route: <code>id</code></td><td><code>204</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/blood-requests</code></td><td><code>SuperAdmin,Admin</code></td><td>قائمة طلبات الدم الشاملة مع التصفية والفرز.</td><td>Query: <code>search</code>, <code>status</code>, <code>priority</code>, <code>bloodType</code>, <code>sortBy</code>, <code>sortDir</code>, <code>page</code>, <code>pageSize</code></td><td><code>200</code> (<code>AdminPagedResultDto&lt;AdminBloodRequestItemDto&gt;</code>)</td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/admin/blood-requests</code></td><td><code>SuperAdmin,Admin</code></td><td>إنشاء طلب دم من بوابة الإدارة وبث الطوارئ.</td><td><code>AdminCreateBloodRequestDto</code>: <code>PatientName</code>, <code>BloodType</code>, <code>Priority</code>, <code>Units</code>, <code>HospitalId?</code>, <code>ExpiresAt?</code></td><td><code>201</code>, <code>400</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/emergencies</code></td><td><code>SuperAdmin,Admin</code></td><td>عرض طلبات الطوارئ العاجلة والحرجة وحالتها.</td><td>—</td><td><code>200</code> (<code>AdminEmergencyItemDto[]</code>)</td></tr>
+        <tr><td><span class="badge PATCH">PATCH</span> <code>/api/admin/emergencies/{id}/resolve</code></td><td><code>SuperAdmin,Admin</code></td><td>إنهاء حالة طوارئ وبث <code>EmergencyResolved</code> عبر SignalR.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/donations/summary</code></td><td><code>SuperAdmin,Admin</code></td><td>ملخص التبرعات: الإجمالي، هذا الشهر، بشهادة، الأرواح المنقذة.</td><td>—</td><td><code>200</code> (<code>AdminDonationSummaryDto</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/donations</code></td><td><code>SuperAdmin,Admin</code></td><td>جدول التبرعات الكامل مع <code>CertificateIssued</code>.</td><td>Query: <code>search</code>, <code>status</code>, <code>bloodType</code>, <code>hospitalId</code>, <code>sortBy</code>, <code>sortDir</code>, <code>page</code>, <code>pageSize</code></td><td><code>200</code> (<code>AdminPagedResultDto&lt;AdminDonationItemDto&gt;</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/donations/export</code></td><td><code>SuperAdmin,Admin</code></td><td>تصدير التبرعات بصيغة <code>csv</code> أو <code>pdf</code>.</td><td>Query: <code>format=csv|pdf</code> + فلاتر التبرعات</td><td><code>200</code> (ملف ثنائي), <code>400</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/reports</code></td><td><code>SuperAdmin,Admin</code></td><td>4 مؤشرات KPI مع فرق شهري MoM + 3 مخططات بيانية.</td><td>Query: <code>range=7d|30d|90d|365d</code></td><td><code>200</code> (<code>AdminReportsDto</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/reports/export</code></td><td><code>SuperAdmin,Admin</code></td><td>تصدير تقرير التحليلات بصيغة <code>pdf</code> أو <code>xlsx</code>.</td><td>Query: <code>format=pdf|xlsx</code>, <code>range</code></td><td><code>200</code> (ملف ثنائي), <code>400</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/notifications</code></td><td><code>SuperAdmin,Admin</code></td><td>إشعارات الشريط العلوي مع <code>unreadCount</code>.</td><td>—</td><td><code>200</code> (<code>AdminTopbarNotificationsDto</code>), <code>401</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/admin/messages</code></td><td><code>SuperAdmin,Admin</code></td><td>رسائل الشريط العلوي مع <code>unreadCount</code>.</td><td>—</td><td><code>200</code> (<code>AdminTopbarMessagesDto</code>), <code>401</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.3 AdminDashboardController -->
+    <h3>4.3 AdminDashboardController — <code>/api/Admin</code> (8 نقاط نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/dashboard/summary</code></td><td><code>Admin</code></td><td>ملخص الأعداد الإجمالية للمتبرعين والمستشفيات والمخزون.</td><td>—</td><td><code>200</code> (<code>AdminDashboardSummaryDto</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/reports/donations</code></td><td><code>Admin</code></td><td>مؤشرات أداء التبرع الشهرية.</td><td>Query: <code>months</code> (افتراضي 6)</td><td><code>200</code> (<code>DonationMetricsReportDto</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/reports/top-donors</code></td><td><code>Admin</code></td><td>أفضل المتبرعين حسب التبرعات المكتملة.</td><td>Query: <code>count</code> (افتراضي 10)</td><td><code>200</code> (<code>TopDonorReportDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/users</code></td><td><code>Admin</code></td><td>قائمة المستخدمين المرقّمة مع البحث والتصفية في SQL.</td><td>Query: <code>UserFilterDto</code> (<code>role</code>, <code>isActive</code>, <code>searchTerm</code>, <code>page</code>, <code>pageSize</code>)</td><td><code>200</code> (<code>PaginatedUserResponseDto</code>)</td></tr>
+        <tr><td><span class="badge PATCH">PATCH</span> <code>/api/Admin/users/{id}/toggle-status</code></td><td><code>Admin</code></td><td>تفعيل أو تعطيل حساب مستخدم ورفع <code>TokenVersion</code>.</td><td>Route: <code>id</code>, Body: <code>ToggleUserStatusDto</code> (<code>IsActive?</code>, <code>Reason?</code>)</td><td><code>200</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/dashboard/blood-distribution</code></td><td><code>Admin</code></td><td>توزيع وحدات الدم ونسبتها عبر الفصائل الثماني.</td><td>—</td><td><code>200</code> (<code>BloodGroupDistributionDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/dashboard/hospitals</code></td><td><code>Admin</code></td><td>تقارير أداء المستشفيات والمخزون والطلبات.</td><td>—</td><td><code>200</code> (<code>HospitalReportDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Admin/dashboard/reports</code></td><td><code>Admin</code></td><td>تقرير نشاط مخصص ضمن نطاق تاريخي.</td><td>Query: <code>fromDate?</code>, <code>toDate?</code></td><td><code>200</code> (<code>DateRangeReportDto</code>), <code>400</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.4 UsersController -->
+    <h3>4.4 UsersController — <code>/api/Users</code> (7 نقاط نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Users</code></td><td><code>Admin</code></td><td>استرجاع جميع المستخدمين النشطين ببياناتهم الكاملة.</td><td>—</td><td><code>200</code> (<code>UserResponseDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Users/{id}</code></td><td><code>Admin</code></td><td>استرجاع مستخدم محدد.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Users/nearby-donors</code></td><td><code>Authorize</code> (متاح للمتبرع فقط إذا كان لديه طلب نشط)</td><td>البحث عن متبرعين متاحين ضمن نطاق جغرافي مع إخفاء PII عن غير الموظفين.</td><td>Query: <code>latitude</code>, <code>longitude</code>, <code>bloodType?</code>, <code>maxDistanceKm</code></td><td><code>200</code> (<code>NearbyDonorDto[]</code>), <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Users</code></td><td><code>Admin</code></td><td>إنشاء مستخدم جديد مع التحقق من الدور والـ <code>HospitalId</code> وتشفير كلمة المرور.</td><td><code>CreateUserDto</code>: <code>FullName</code>, <code>Email</code>, <code>PasswordHash</code>, <code>BloodType</code>, <code>Role?</code>, <code>HospitalId?</code>, <code>NationalId?</code>...</td><td><code>201</code>, <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Users/{id}/eligibility</code></td><td>المالك أو <code>Admin</code> أو مستشفى مرتبط بالمتبرع</td><td>فحص أهلية التبرع (فترة الـ 90 يومًا والتاريخ الطبي).</td><td>Route: <code>id</code></td><td><code>200</code> (<code>DonorEligibilityDto</code>), <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/Users/{id}</code></td><td><code>Admin</code></td><td>تحديث بيانات المستخدم والتحقق من تكرار <code>NationalId</code>.</td><td>Route: <code>id</code>, Body: <code>UpdateUserDto</code></td><td><code>204</code>, <code>400</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge DELETE">DELETE</span> <code>/api/Users/{id}</code></td><td><code>Admin</code></td><td>حذف ناعم للمستخدم وإبطال توكناته.</td><td>Route: <code>id</code></td><td><code>204</code>, <code>404</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.5 Hospitals & HospitalDashboard -->
+    <h3>4.5 HospitalsController &amp; HospitalDashboardController (7 نقاط نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Hospitals</code></td><td><code>Admin</code></td><td>تسجيل مستشفى جديد مع التحقق من الإحداثيات والحقول المطلوبة.</td><td><code>CreateHospitalDto</code>: <code>Name</code>, <code>Address</code>, <code>PhoneNumber</code>, <code>Latitude</code>, <code>Longitude</code>, <code>Email?</code></td><td><code>201</code>, <code>400</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Hospitals</code></td><td>عمومي</td><td>قائمة المستشفيات المسجلة.</td><td>—</td><td><code>200</code> (<code>HospitalResponseDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Hospitals/{id}</code></td><td>عمومي</td><td>بيانات مستشفى محدد.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Hospitals/nearby</code></td><td>عمومي</td><td>البحث عن المستشفيات القريبة جغرافيًا.</td><td>Query: <code>latitude</code>, <code>longitude</code>, <code>radiusKm</code></td><td><code>200</code> (<code>NearbyHospitalDto[]</code>)</td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Hospitals/donations/{id}/verify-receipt</code></td><td><code>Hospital,HospitalAdmin,Admin</code></td><td>تأكيد استلام التبرع، تحديث <code>LastDonationDate</code>، وإضافة الرصيد للمخزون ذريًا.</td><td>Route: <code>id</code>, Body: <code>VerifyDonationReceiptDto?</code> (<code>Notes?</code>)</td><td><code>200</code> (<code>DonationResponseDto</code>), <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Hospitals/requests/{requestId}/assign</code></td><td><code>Hospital,HospitalAdmin,Admin</code></td><td>إسناد طلب تبرع إلى مستشفى محدد.</td><td>Route: <code>requestId</code>, Body: <code>AssignHospitalDto</code> (<code>HospitalId</code>)</td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/hospital-dashboard/summary</code></td><td><code>Hospital,HospitalAdmin,Admin</code></td><td>لوحة المستشفى المجمّعة (المخزون، التنبيهات، الدفعات القريبة من الانتهاء، مواعيد اليوم).</td><td>Query: <code>hospitalId?</code>, <code>lowStockThreshold</code>, <code>expiringWithinDays</code></td><td><code>200</code> (<code>HospitalDashboardSummaryDto</code>), <code>403</code>, <code>404</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.6 BloodInventory & BloodExchange -->
+    <h3>4.6 BloodInventoryController &amp; BloodExchangeController (13 نقطة نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory</code></td><td><code>HospitalStaffOrAdmin</code></td><td>جلب المخزون (مقيد بمستشفى الموظف، وشامل للـ Admin).</td><td>Query: <code>bloodType?</code>, <code>lowStockOnly</code>, <code>threshold</code></td><td><code>200</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory/hospital/{hospitalId}</code></td><td><code>HospitalStaffOrAdmin</code></td><td>مخزون مستشفى محدد.</td><td>Route: <code>hospitalId</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory/hospital/{hospitalId}/summary</code></td><td><code>HospitalStaffOrAdmin</code></td><td>ملخص مخزون مستشفى وتنبيهات النقص.</td><td>Route: <code>hospitalId</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory/hospital/{hospitalId}/{bloodType}</code></td><td><code>HospitalStaffOrAdmin</code></td><td>مخزون فصيلة دم محددة في مستشفى.</td><td>Route: <code>hospitalId</code>, <code>bloodType</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory/alerts</code></td><td><code>HospitalStaffOrAdmin</code></td><td>تنبيهات المخزون المنخفض/الحرج.</td><td>Query: <code>hospitalId?</code>, <code>threshold</code></td><td><code>200</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/BloodInventory/add</code></td><td><code>HospitalStaffOrAdmin</code></td><td>إضافة وحدات دم (تنشئ دفعة <code>BloodBatch</code> وتزامن الرصيد).</td><td><code>AdjustStockDto</code>: <code>HospitalId</code>, <code>BloodType</code>, <code>Units</code>, <code>Reason?</code></td><td><code>200</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/BloodInventory/deduct</code></td><td><code>HospitalStaffOrAdmin</code></td><td>خصم وحدات دم بآلية FIFO من الدفعات النشطة.</td><td><code>AdjustStockDto</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/BloodInventory/set</code></td><td><code>HospitalStaffOrAdmin</code></td><td>ضبط الرصيد الإجمالي عبر حساب الفارق وإنشاء/خصم الدفعات ذريًا.</td><td><code>UpdateStockDto</code>: <code>HospitalId</code>, <code>BloodType</code>, <code>UnitsAvailable</code>, <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/BloodInventory/transfer</code></td><td><code>HospitalStaffOrAdmin</code></td><td>نقل وحدات دم بين مستشفيين مع الحفاظ على تواريخ الصلاحية الأصلية.</td><td><code>TransferStockDto</code>: <code>FromHospitalId</code>, <code>ToHospitalId</code>, <code>BloodType</code>, <code>Units</code>, <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/BloodInventory/hospital/{hospitalId}/initialize</code></td><td><code>HospitalStaffOrAdmin</code></td><td>تهيئة الفصائل الثماني برصيد 0 لمستشفى جديد.</td><td>Route: <code>hospitalId</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/BloodInventory/batches</code></td><td><code>HospitalStaffOrAdmin</code></td><td>إضافة دفعة دم بتاريخ جمع وانتهاء ومزامنة الرصيد فورًا.</td><td><code>CreateBloodBatchDto</code>: <code>HospitalId</code>, <code>BloodType</code>, <code>Units</code>, <code>CollectedAtUtc?</code>, <code>ExpiresAtUtc?</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/BloodInventory/hospital/{hospitalId}/expiring</code></td><td><code>HospitalStaffOrAdmin</code></td><td>الدفعات غير الفارغة القريبة من انتهاء الصلاحية.</td><td>Route: <code>hospitalId</code>, Query: <code>days</code> (افتراضي 7)</td><td><code>200</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/blood-exchange</code></td><td><code>HospitalStaffOrAdmin</code></td><td>معالجة تبرع استبدالي (صرف FIFO للوحدة المطلوبة + إضافة البديل).</td><td><code>CreateBloodExchangeDto</code>: <code>RequestedBloodType</code>, <code>RequestedUnits</code>, <code>DonorName</code>, <code>DonorNationalId</code>, <code>DonorPhone</code>, <code>ReplacementBloodType</code>, <code>ReplacementUnits</code></td><td><code>200</code>, <code>400</code>, <code>404</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.7 DonationRequests & Donations -->
+    <h3>4.7 DonationRequestsController &amp; DonationsController (19 إجراء / 20 مسارًا)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests</code></td><td><code>Authorize</code> (مقيد بـ <code>request-create-limiter</code>)</td><td>إنشاء طلب تبرع جديد وتنبيه المتبرعين القريبين المتوافقين.</td><td><code>CreateDonationRequestDto</code>: <code>PatientName</code>, <code>BloodTypeRequired</code>, <code>UrgencyLevel</code>, <code>Latitude</code>, <code>Longitude</code>, <code>UnitsNeeded</code>, <code>ExpiresAt?</code>...</td><td><code>201</code>, <code>400</code>, <code>429</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/DonationRequests</code></td><td><code>Authorize</code></td><td>استرجاع الطلبات العامة النشطة (دون طلبات التبادل <code>IsExchange</code>).</td><td>—</td><td><code>200</code> (<code>DonationRequestResponseDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/DonationRequests/mine</code></td><td><code>Authorize</code></td><td>جميع طلبات المستخدم الحالي (بما فيها المكتملة والملغاة).</td><td>—</td><td><code>200</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/DonationRequests/{id}</code></td><td><code>Authorize</code></td><td>تفاصيل طلب تبرع (يُخفى طلب التبادل بـ <code>404</code> عن غير المالك والموظفين).</td><td>Route: <code>id</code></td><td><code>200</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/DonationRequests/{id}/fulfill</code></td><td>المالك أو <code>Admin</code></td><td>تحديد الطلب كمكتمل مع إلغاء أي تبرع نشط مرتبط به ذريًا.</td><td>Route: <code>id</code></td><td><code>204</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/DonationRequests/nearby</code></td><td><code>Authorize</code></td><td>الطلبات المفتوحة القريبة جغرافيًا.</td><td>Query: <code>lat</code>, <code>lng</code>, <code>bloodType?</code>, <code>radiusKm</code></td><td><code>200</code> (<code>NearbyDonationRequestDto[]</code>)</td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{id}/cancel</code></td><td>المالك أو <code>Admin</code></td><td>إلغاء الطلب من المنشئ وإشعار المتبرع المرتبط.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{requestId}/staff-cancel</code></td><td><code>HospitalStaffOrAdmin</code></td><td>إلغاء الطلب مع إعادة توجيه المتبرع في الطريق أو تحويله للمخزون العام.</td><td>Route: <code>requestId</code>, Body: <code>CancelRequestDto</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{id}/respond</code></td><td><code>Authorize</code></td><td>قبول أو رفض الطلب (القبول ينشئ <code>BloodDonation</code> ذريًا).</td><td><code>DonorResponseRequestDto</code>: <code>Response?</code>, <code>IsAccepted?</code>, <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{id}/accept</code></td><td><code>Authorize</code></td><td>اختصار لقبول الطلب (يوجه إلى <code>Respond</code>).</td><td>Body اختياري: <code>DonorResponseRequestDto?</code></td><td><code>200</code>, <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{id}/reject</code></td><td><code>Authorize</code></td><td>اختصار لرفض الطلب دون تغيير حالته المشتركة.</td><td>Body اختياري: <code>DonorResponseRequestDto?</code></td><td><code>200</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{id}/live-location</code> و<code>share-location</code></td><td><code>Authorize</code></td><td>تحديث الموقع الحي للمتبرع وحساب المسافة وبثه لـ SignalR.</td><td><code>ShareLiveLocationDto</code>: <code>Latitude?</code>, <code>Longitude?</code>, <code>IsSharingActive</code></td><td><code>200</code> (<code>LiveLocationNavigationDto</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/DonationRequests/{id}/live-location</code></td><td><code>Authorize</code></td><td>قراءة آخر موقع حي وتفاصيل الملاحة للمتبرع.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{requestId}/location</code></td><td><code>Authorize</code></td><td>تحديث إحداثيات المتبرع عبر خدمة الموقع وبثها على <code>LocationHub</code>.</td><td><code>UpdateLocationDto</code>: <code>Latitude</code>, <code>Longitude</code></td><td><code>200</code> (<code>LocationUpdateResponseDto</code>)</td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/DonationRequests/{requestId}/complete</code></td><td><code>HospitalStaffOrAdmin</code></td><td>إتمام التبرع وإضافة الوحدات للمخزون وتحديث فترة الانتظار.</td><td><code>CompleteDonationDto</code>: <code>UnitsDonated</code>, <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Donations</code></td><td><code>Authorize</code></td><td>تسجيل تبرع جديد مرتبط بطلب مفتوح (عبر المسار الموحد).</td><td><code>CreateDonationDto</code>: <code>DonationRequestId</code>, <code>UnitsDonated</code> (1..10), <code>Notes?</code></td><td><code>201</code>, <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Donations/my-donations</code></td><td><code>Authorize</code></td><td>سجل تبرعات المتبرع الحالي.</td><td>—</td><td><code>200</code> (<code>DonationResponseDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Donations/donor/{donorId}</code></td><td>المالك أو <code>Admin</code> أو مستشفى مرتبط</td><td>سجل تبرعات متبرع محدد (مفلتر لمستشفى الموظف).</td><td>Route: <code>donorId</code></td><td><code>200</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Donations/{id}</code></td><td>المالك أو <code>Admin</code> أو مستشفى مرتبط</td><td>تفاصيل تبرع محدد.</td><td>Route: <code>id</code></td><td><code>200</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/Donations/{id}/proceed-general</code></td><td>المالك فقط</td><td>إعادة توجيه تبرع ملغى إلى المخزون العام لمستشفى محدد.</td><td><code>ProceedWithGeneralDonationDto</code>: <code>HospitalId</code>, <code>UnitsDonated</code> (1..10), <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+      </tbody>
+    </table>
+
+    <!-- 4.8 AppointmentSlots, Notifications, AiAgent, AiChat -->
+    <h3>4.8 AppointmentSlots, Notifications, AiAgent &amp; AiChat (18 نقطة نهاية)</h3>
+    <table>
+      <thead><tr><th>Method &amp; Route</th><th>الصلاحية</th><th>الوصف</th><th>المدخلات</th><th>المخرجات والحالات</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge POST">POST</span> <code>/api/appointmentslots</code></td><td><code>HospitalStaffOrAdmin</code></td><td>إنشاء موعد أو عدة مواعيد للمستشفى.</td><td><code>CreateAppointmentSlotsDto</code>: <code>Slots[]</code>, <code>HospitalId?</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/appointmentslots/{id}</code></td><td><code>HospitalStaffOrAdmin</code></td><td>تعديل وقت موعد غير محجوز.</td><td><code>UpdateAppointmentSlotDto</code>: <code>SlotStartUtc</code>, <code>SlotEndUtc</code></td><td><code>200</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge DELETE">DELETE</span> <code>/api/appointmentslots/{id}</code></td><td><code>HospitalStaffOrAdmin</code></td><td>حذف موعد غير محجوز.</td><td>Route: <code>id</code></td><td><code>204</code>, <code>400</code>, <code>403</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/appointmentslots/my-hospital</code></td><td><code>HospitalStaffOrAdmin</code></td><td>استعراض جميع مواعيد مستشفى الموظف.</td><td>—</td><td><code>200</code> (<code>AppointmentSlotDto[]</code>)</td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/appointmentslots/hospital/{hospitalId}/available</code></td><td><code>Authorize</code></td><td>المواعيد المستقبلية المتاحة لمستشفى محدد.</td><td>Route: <code>hospitalId</code></td><td><code>200</code> (<code>AppointmentSlotDto[]</code>)</td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/appointmentslots/{id}/book</code></td><td><code>Authorize</code></td><td>حجز موعد للمتبرع (بحد أقصى حجز مستقبلي واحد).</td><td><code>BookAppointmentSlotDto?</code>: <code>DonorName?</code>, <code>DonorPhone?</code></td><td><code>200</code>, <code>400</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge DELETE">DELETE</span> <code>/api/appointmentslots/{id}/book</code></td><td><code>Authorize</code></td><td>إلغاء حجز المتبرع (ممنوع إذا تم تأكيد الحضور والتبرع).</td><td>Route: <code>id</code></td><td><code>204</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/appointmentslots/{id}/confirm-arrival</code></td><td><code>HospitalStaffOrAdmin</code></td><td>تأكيد حضور المتبرع وإنشاء التبرع وإضافة الرصيد للمخزون ذريًا.</td><td><code>ConfirmSlotArrivalDto?</code>: <code>BloodType?</code>, <code>UnitsDonated</code>, <code>Notes?</code></td><td><code>200</code>, <code>400</code>, <code>403</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/Notifications</code></td><td><code>Authorize</code></td><td>استرجاع إشعارات المستخدم الحالي مرتبة من الأحدث.</td><td>—</td><td><code>200</code> (<code>NotificationResponseDto[]</code>)</td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/Notifications/{id}/read</code></td><td><code>Authorize</code></td><td>تحديد إشعار كمقروء.</td><td>Route: <code>id</code></td><td><code>204</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge PUT">PUT</span> <code>/api/Notifications/read-all</code></td><td><code>Authorize</code></td><td>تحديد جميع إشعارات المستخدم كمقروءة.</td><td>—</td><td><code>204</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/ai-agent/hospitals</code></td><td><code>HospitalStaffOrAdmin</code></td><td>أقرب المستشفيات التي تمتلك فصيلة دم محددة مع مواعيدها.</td><td>Query: <code>latitude</code>, <code>longitude</code>, <code>bloodType</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/ai-agent/book-appointment</code></td><td><code>Authorize</code></td><td>حجز موعد ذريًا لوكيل الذكاء الاصطناعي.</td><td><code>BookAppointmentDto</code>: <code>HospitalId</code>, <code>SlotId</code>, <code>DonorName</code>, <code>DonorPhone</code></td><td><code>200</code>, <code>400</code>, <code>404</code>, <code>409</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/ai-agent/emergency-inventory</code></td><td><code>HospitalStaffOrAdmin</code></td><td>فحص إمكانية تلبية طلب طوارئ من مخزون المستشفيات القريبة.</td><td><code>EmergencyInventoryQueryDto</code>: <code>Latitude</code>, <code>Longitude</code>, <code>BloodType</code>, <code>RequestedBags</code></td><td><code>200</code>, <code>400</code>, <code>403</code></td></tr>
+        <tr><td><span class="badge POST">POST</span> <code>/api/ai-chat/message</code></td><td><code>Authorize</code> (<code>ai-chat-limiter</code>)</td><td>إرسال رسالة لمساعد LifeLink الصحي (يدعم الأدوات الداخلية بأمان).</td><td><code>SendAiChatMessageDto</code>: <code>Message</code>, <code>ConversationId?</code>, <code>Latitude?</code>, <code>Longitude?</code></td><td><code>200</code>, <code>400</code>, <code>404</code>, <code>429</code>, <code>503</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/ai-chat/history</code></td><td><code>Authorize</code></td><td>سجل المحادثة الحالية أو الأخيرة للمستخدم.</td><td>Query: <code>conversationId?</code></td><td><code>200</code> (<code>AiChatHistoryDto</code>), <code>404</code></td></tr>
+        <tr><td><span class="badge DELETE">DELETE</span> <code>/api/ai-chat/history</code></td><td><code>Authorize</code></td><td>حذف ناعم لمحادثة محددة أو لجميع محادثات المستخدم.</td><td>Query: <code>conversationId?</code></td><td><code>204</code>, <code>404</code></td></tr>
+        <tr><td><span class="badge GET">GET</span> <code>/api/ai-chat/suggested-questions</code></td><td><code>Authorize</code></td><td>الأسئلة الأربعة المقترحة في شاشة المساعد الذكي.</td><td>—</td><td><code>200</code> (<code>AiChatSuggestionsDto</code>)</td></tr>
+      </tbody>
+    </table>
+
+    <!-- 5. SIGNALR & BACKGROUND JOBS -->
+    <h2 id="signalr">5. موزعات SignalR والأحداث الفورية والمهام الخلفية</h2>
+    <div class="card">
+      <h3>أ. موزعات SignalR (<code>[Authorize]</code>)</h3>
+      <table>
+        <thead><tr><th>الموزع والمسار</th><th>المجموعات (Groups) وضوابط الانضمام</th><th>الأحداث (Events) والبيانات المرسلة</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>NotificationHub</code><br/><code>/hubs/notifications</code></td>
+            <td>
+              • تلقائي عند الاتصال: <code>user_{userId}</code><br/>
+              • قائمة مسموحة في <code>JoinGroup</code>: <code>urgent-requests</code>، <code>blood_*</code>، <code>blood-type-*</code>، <code>admin*</code> (للـ <code>Admin</code> و<code>SuperAdmin</code>)، <code>user_{id}</code>، <code>hospital_{id}</code> (لموظفي نفس المستشفى)، و<code>request_{id}</code> (للمالك أو المتبرع المعين أو موظفي المستشفى المعين).
+            </td>
+            <td>
+              • <code>ReceiveNotification</code>: إشعارات شخصية للمستخدمين عند القبول أو الإلغاء أو الإتمام.<br/>
+              • <code>UrgentBloodRequestAlert</code>: تنبيه للمتبرعين المتوافقين ومجموعة <code>urgent-requests</code> عند إنشاء طلب جديد.<br/>
+              • <code>EmergencyCreated</code>: يُبث لمجموعة <code>"admins"</code> عند إنشاء طلب <code>Urgent</code> أو <code>Critical</code>.<br/>
+              • <code>EmergencyResolved</code>: يُبث لمجموعة <code>"admins"</code> عند حل الطوارئ عبر <code>PATCH /api/admin/emergencies/{id}/resolve</code>.<br/>
+              • <code>ReceiveDonorLiveLocation</code>: تحديثات الملاحة والموقع الحي لمجموعة <code>request_{id}</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><code>LocationHub</code><br/><code>/hubs/location</code></td>
+            <td>
+              • <code>JoinTrackingGroup(requestId)</code> / <code>LeaveTrackingGroup(requestId)</code>: متاح لمالك الطلب، المتبرع النشط، موظفي المستشفى المعين، والـ <code>Admin</code>.
+            </td>
+            <td>
+              • <code>SendLocation(requestId, latitude, longitude)</code> يبث حدث <code>ReceiveLocation</code> لجميع أعضاء مجموعة التتبع (<code>requestId, latitude, longitude</code>).
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>ب. المهام الخلفية المجدولة (Hangfire)</h3>
+      <p>لوحة مراقبة Hangfire متاحة على <code>/hangfire</code> ومحمية بـ <code>HangfireAdminAuthorizationFilter</code> (يقبل <code>Authorization: Bearer</code> فقط للـ <code>Admin</code> النشط، ويرفض التوكن في Query String). المهام المسجلة:</p>
+      <ul>
+        <li><code>expired-requests-hourly</code> (كل ساعة): إنهاء الطلبات منتهية الصلاحية غير المرتبطة بتبرع نشط وإشعار المنشئ.</li>
+        <li><code>donor-eligibility-reminder-daily</code> (يوميًا): تذكير المتبرعين الذين أتموا 90 يومًا منذ آخر تبرع.</li>
+        <li><code>pending-donation-verification-6h</code> (كل 6 ساعات): تنبيه موظفي المستشفى لتأكيد التبرعات المعلقة لأكثر من 24 ساعة.</li>
+        <li><code>blood-batch-expiry-daily</code> (يوميًا): تعليم دفعات الدم المنتهية وإعادة احتساب <code>BloodInventory.UnitsAvailable</code> وإشعار المستشفى.</li>
+      </ul>
+    </div>
+  </div>
+</body>
+</html>

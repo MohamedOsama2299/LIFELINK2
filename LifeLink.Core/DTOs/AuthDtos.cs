@@ -97,7 +97,8 @@ public record AuthResponseDto(
     string? FullName = null,
     int? HospitalId = null,
     string? RefreshToken = null,
-    DateTime? RefreshTokenExpiration = null
+    DateTime? RefreshTokenExpiration = null,
+    string? PublicCode = null
 );
 
 /// <summary>
