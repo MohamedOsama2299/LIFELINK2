@@ -46,6 +46,8 @@ public class DonationRequest : BaseEntity
     public string Address { get; set; } = string.Empty;
     public string? ContactPhone { get; set; }
     public string? Notes { get; set; }
+    public string? QrToken { get; set; }
+    public DateTime? QrVerifiedAtUtc { get; set; }
 
     // Geolocation coordinates for emergency matching
     public decimal Latitude { get; set; }

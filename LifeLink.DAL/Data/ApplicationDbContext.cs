@@ -24,6 +24,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<AppointmentSlot> AppointmentSlots => Set<AppointmentSlot>();
     public DbSet<AiConversation> AiConversations => Set<AiConversation>();
     public DbSet<AiMessage> AiMessages => Set<AiMessage>();
+    public DbSet<SosAlert> SosAlerts => Set<SosAlert>();
+    public DbSet<Campaign> Campaigns => Set<Campaign>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -48,6 +50,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<RefreshToken>().HasQueryFilter(rt => !rt.IsDeleted);
         modelBuilder.Entity<AiConversation>().HasQueryFilter(c => !c.IsDeleted);
         modelBuilder.Entity<AiMessage>().HasQueryFilter(m => !m.IsDeleted);
+        modelBuilder.Entity<SosAlert>().HasQueryFilter(s => !s.IsDeleted);
+        modelBuilder.Entity<Campaign>().HasQueryFilter(c => !c.IsDeleted);
 
         // ───── Geolocation Precision Configuration (Google Maps standard) ─────
         // Precision (9, 6) allows up to ±999.999999, providing ~10cm accuracy for coordinates.
@@ -96,6 +100,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
             entity.Property(u => u.MedicalHistory)
                   .HasMaxLength(2000);
+
+            entity.Property(u => u.EmergencyContact)
+                  .HasMaxLength(200);
 
             entity.HasOne(u => u.Hospital)
                   .WithMany(h => h.StaffUsers)
@@ -182,6 +189,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
             entity.Property(dr => dr.Longitude)
                   .HasPrecision(9, 6);
+
+            entity.Property(dr => dr.QrToken)
+                  .HasMaxLength(100);
 
             // RowVersion maps to SQL Server rowversion / timestamp column
             entity.Property(dr => dr.RowVersion)
@@ -307,6 +317,33 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                   .WithMany(c => c.Messages)
                   .HasForeignKey(m => m.ConversationId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SosAlert>(entity =>
+        {
+            entity.Property(s => s.Latitude).HasPrecision(9, 6);
+            entity.Property(s => s.Longitude).HasPrecision(9, 6);
+            entity.Property(s => s.BloodType).HasMaxLength(5);
+            entity.Property(s => s.Status).IsRequired().HasMaxLength(30);
+            entity.Property(s => s.Notes).HasMaxLength(500);
+
+            entity.HasOne(s => s.User)
+                  .WithMany()
+                  .HasForeignKey(s => s.UserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Campaign>(entity =>
+        {
+            entity.Property(c => c.Title).IsRequired().HasMaxLength(200);
+            entity.Property(c => c.Description).IsRequired().HasMaxLength(2000);
+            entity.Property(c => c.Location).IsRequired().HasMaxLength(300);
+            entity.Property(c => c.BannerImageUrl).HasMaxLength(500);
+
+            entity.HasOne(c => c.Hospital)
+                  .WithMany()
+                  .HasForeignKey(c => c.HospitalId)
+                  .OnDelete(DeleteBehavior.SetNull);
         });
     }
 

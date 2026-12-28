@@ -285,6 +285,8 @@ builder.Services.AddScoped<IBloodExchangeService, BloodExchangeService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 builder.Services.AddScoped<IAdminService, AdminService>();
 builder.Services.AddScoped<IAdminPortalService, AdminPortalService>();
+builder.Services.AddScoped<ISosService, SosService>();
+builder.Services.AddScoped<ICampaignService, CampaignService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IBackgroundJobService, BackgroundJobService>();
 builder.Services.AddScoped<IEligibilityService, EligibilityService>();

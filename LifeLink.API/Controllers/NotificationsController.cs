@@ -95,6 +95,7 @@ public class NotificationsController(IUnitOfWork unitOfWork) : ControllerBase
     /// <response code="204">All notifications successfully marked as read.</response>
     /// <response code="401">JWT token missing or invalid.</response>
     [HttpPut("read-all")]
+    [HttpPut("mark-all-read")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> MarkAllAsRead(CancellationToken ct)

@@ -1257,4 +1257,96 @@ public class DonationRequestsController(
 
         return Ok(result);
     }
+
+    /// <summary>
+    /// Verifies a blood donation request using a hospital QR code token and transitions it to Completed/Fulfilled.
+    /// </summary>
+    [HttpPost("{id:int}/verify-qr")]
+    [ProducesResponseType(typeof(VerifyQrResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<VerifyQrResultDto>> VerifyQr(
+        int id,
+        [FromBody] VerifyQrRequestDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var request = await RequestRepo.GetByIdAsync(id, ct);
+        if (request is null)
+        {
+            return NotFound(new { message = $"Donation request with ID {id} was not found." });
+        }
+
+        if (request.IsCancelled || string.Equals(request.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = $"Donation request #{id} has been cancelled." });
+        }
+
+        if (request.IsFulfilled || string.Equals(request.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = $"Donation request #{id} is already completed." });
+        }
+
+        var isAdmin = User.IsAdmin();
+        var isHospitalStaff = User.IsHospitalStaff();
+        var callerHospitalId = User.GetHospitalId();
+
+        var isAssignedDonor = (await unitOfWork.Repository<BloodDonation>().FirstOrDefaultAsync(
+            d => d.DonationRequestId == id &&
+                 d.UserId == currentUserId.Value &&
+                 (d.Status == DonationStatuses.Pending ||
+                  d.Status == DonationStatuses.Scheduled ||
+                  d.Status == DonationStatuses.InTransit ||
+                  d.Status == DonationStatuses.Active),
+            ct)) is not null;
+
+        if (!isAdmin && !isAssignedDonor && !(isHospitalStaff && callerHospitalId.HasValue && request.HospitalId == callerHospitalId.Value))
+        {
+            return Forbid();
+        }
+
+        var submittedToken = dto.QrToken.Trim();
+        if (!string.IsNullOrWhiteSpace(request.QrToken) &&
+            !string.Equals(request.QrToken, submittedToken, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "Invalid QR token for this donation request." });
+        }
+
+        var completeResult = await donationRequestService.CompleteDonationAsync(
+            id,
+            new CompleteDonationDto(dto.UnitsDonated ?? 1, dto.Notes),
+            callerHospitalId ?? request.HospitalId,
+            isAdmin: true,
+            ct);
+
+        var verifiedAt = DateTime.UtcNow;
+        var updatedRequest = await RequestRepo.GetByIdAsync(id, ct);
+        if (updatedRequest is not null)
+        {
+            updatedRequest.QrToken = submittedToken;
+            updatedRequest.QrVerifiedAtUtc = verifiedAt;
+            RequestRepo.Update(updatedRequest);
+            await unitOfWork.CompleteAsync(ct);
+        }
+
+        return Ok(new VerifyQrResultDto(
+            RequestId: id,
+            Status: completeResult.Status,
+            IsFulfilled: true,
+            VerifiedAtUtc: verifiedAt,
+            Message: "QR verification completed successfully."
+        ));
+    }
 }

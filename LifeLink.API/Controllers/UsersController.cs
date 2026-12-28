@@ -50,7 +50,8 @@ public class UsersController(
             u.IsActive,
             u.MedicalHistory,
             u.Gender,
-            u.NationalId ?? string.Empty
+            u.NationalId ?? string.Empty,
+            u.EmergencyContact
         ));
 
         return Ok(result);
@@ -85,8 +86,108 @@ public class UsersController(
             user.IsActive,
             user.MedicalHistory,
             user.Gender,
-            user.NationalId ?? string.Empty
+            user.NationalId ?? string.Empty,
+            user.EmergencyContact
         ));
+    }
+
+    /// <summary>
+    /// Retrieves the authenticated donor's profile, including EmergencyContact, TotalDonations, and achievement badges.
+    /// </summary>
+    [HttpGet("me")]
+    [HttpGet("profile")]
+    [ProducesResponseType(typeof(DonorProfileDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<DonorProfileDto>> GetMyProfile(CancellationToken ct)
+    {
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var user = await UserRepo.Query().FirstOrDefaultAsync(u => u.Id == currentUserId.Value, ct);
+        if (user is null)
+        {
+            return NotFound(new { message = $"User with ID {currentUserId.Value} not found." });
+        }
+
+        return Ok(await BuildDonorProfileDtoAsync(user, ct));
+    }
+
+    /// <summary>
+    /// Updates the authenticated user's own profile details including EmergencyContact.
+    /// </summary>
+    [HttpPut("me")]
+    [HttpPut("profile")]
+    [ProducesResponseType(typeof(DonorProfileDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<DonorProfileDto>> UpdateMyProfile(
+        [FromBody] UpdateProfileDto dto,
+        CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized(new { message = "User identity could not be verified from token claims." });
+        }
+
+        var user = await UserRepo.GetByIdAsync(currentUserId.Value, ct);
+        if (user is null)
+        {
+            return NotFound(new { message = $"User with ID {currentUserId.Value} not found." });
+        }
+
+        user.FullName = dto.FullName.Trim();
+        user.PhoneNumber = dto.PhoneNumber.Trim();
+        user.Address = dto.Address.Trim();
+        user.EmergencyContact = string.IsNullOrWhiteSpace(dto.EmergencyContact) ? null : dto.EmergencyContact.Trim();
+        if (dto.MedicalHistory is not null) user.MedicalHistory = dto.MedicalHistory.Trim();
+        if (dto.Latitude.HasValue) user.Latitude = dto.Latitude.Value;
+        if (dto.Longitude.HasValue) user.Longitude = dto.Longitude.Value;
+        user.UpdatedAt = DateTime.UtcNow;
+
+        UserRepo.Update(user);
+        await unitOfWork.CompleteAsync(ct);
+
+        return Ok(await BuildDonorProfileDtoAsync(user, ct));
+    }
+
+    private async Task<DonorProfileDto> BuildDonorProfileDtoAsync(User user, CancellationToken ct)
+    {
+        var totalDonations = await unitOfWork.Repository<BloodDonation>().Query()
+            .CountAsync(d => d.UserId == user.Id && d.Status == DonationStatuses.Completed, ct);
+
+        var badges = new List<DonorBadgeDto>
+        {
+            new("REGULAR_DONOR", "Regular Donor", "Completed at least 1 blood donation.", totalDonations >= 1, 1),
+            new("BLOOD_HERO", "Blood Hero", "Completed at least 3 blood donations.", totalDonations >= 3, 3),
+            new("LIFE_CHAMPION", "Life Champion", "Completed at least 5 blood donations.", totalDonations >= 5, 5),
+            new("FIVE_STAR_DONOR", "5-Star Donor", "Completed 10 or more blood donations.", totalDonations >= 10, 10)
+        };
+
+        return new DonorProfileDto(
+            Id: user.Id,
+            FullName: user.FullName,
+            Email: user.Email,
+            PhoneNumber: user.PhoneNumber,
+            BloodType: user.BloodType,
+            DateOfBirth: user.DateOfBirth,
+            Address: user.Address,
+            EmergencyContact: user.EmergencyContact,
+            Latitude: user.Latitude,
+            Longitude: user.Longitude,
+            Role: user.Role,
+            TotalDonations: totalDonations,
+            Badges: badges,
+            CreatedAt: user.CreatedAt
+        );
     }
 
     /// <summary>
@@ -396,6 +497,7 @@ public class UsersController(
             return BadRequest(new { message = $"A valid HospitalId is required for role '{user.Role}'." });
         }
         if (dto.MedicalHistory is not null) user.MedicalHistory = dto.MedicalHistory;
+        if (dto.EmergencyContact is not null) user.EmergencyContact = string.IsNullOrWhiteSpace(dto.EmergencyContact) ? null : dto.EmergencyContact.Trim();
         if (dto.IsActive.HasValue && user.IsActive != dto.IsActive.Value)
         {
             user.IsActive = dto.IsActive.Value;

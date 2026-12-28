@@ -46,6 +46,20 @@ public record DonationRequestResponseDto(
     string? Notes = null
 );
 
+public record VerifyQrRequestDto(
+    [Required, StringLength(100, MinimumLength = 4)] string QrToken,
+    [Range(1, 10)] int? UnitsDonated = null,
+    [StringLength(500)] string? Notes = null
+);
+
+public record VerifyQrResultDto(
+    int RequestId,
+    string Status,
+    bool IsFulfilled,
+    DateTime VerifiedAtUtc,
+    string Message
+);
+
 /// <summary>
 /// Response shape for the GET /nearby endpoint, includes computed distance.
 /// Only non-exchange, non-cancelled, unfulfilled requests appear here.
