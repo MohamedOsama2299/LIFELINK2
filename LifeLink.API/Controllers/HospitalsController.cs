@@ -8,7 +8,10 @@ using Microsoft.AspNetCore.Mvc;
 namespace LifeLink.API.Controllers;
 [ApiController]
 [Route("api/[controller]")]
-public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locationService) : ControllerBase
+public class HospitalsController(
+    IUnitOfWork unitOfWork,
+    ILocationService locationService,
+    IGeocodingService geocodingService) : ControllerBase
 {
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
 
@@ -28,14 +31,48 @@ public class HospitalsController(IUnitOfWork unitOfWork, ILocationService locati
             return BadRequest(ModelState);
         }
 
+        var address = dto.Address?.Trim() ?? string.Empty;
+        var city = dto.City?.Trim() ?? string.Empty;
+
+        double? resolvedLat = dto.Latitude;
+        double? resolvedLon = dto.Longitude;
+        if (!resolvedLat.HasValue || !resolvedLon.HasValue)
+        {
+            var (geoLat, geoLon) = await geocodingService.GeocodeAsync(address, city, ct);
+            resolvedLat ??= geoLat;
+            resolvedLon ??= geoLon;
+        }
+
+        var status = "Approved";
+        if (!string.IsNullOrWhiteSpace(dto.Status))
+        {
+            status = dto.Status.Trim().ToLowerInvariant() switch
+            {
+                "active" or "approved" => "Approved",
+                "inactive" or "disabled" => "Disabled",
+                "pending" => "Pending",
+                _ => string.Empty
+            };
+            if (string.IsNullOrEmpty(status))
+            {
+                return BadRequest(new { message = $"Invalid hospital status '{dto.Status}'." });
+            }
+        }
+        else if (dto.IsActive.HasValue)
+        {
+            status = dto.IsActive.Value ? "Approved" : "Disabled";
+        }
+
         var hospital = new Hospital
         {
             Name = dto.Name?.Trim() ?? string.Empty,
-            Address = dto.Address?.Trim() ?? string.Empty,
+            City = city,
+            Address = address,
             PhoneNumber = dto.PhoneNumber?.Trim() ?? string.Empty,
             Email = dto.Email?.Trim() ?? string.Empty,
-            Latitude = dto.Latitude,
-            Longitude = dto.Longitude
+            Status = status,
+            Latitude = resolvedLat ?? 0,
+            Longitude = resolvedLon ?? 0
         };
 
         await HospitalRepo.AddAsync(hospital, ct);

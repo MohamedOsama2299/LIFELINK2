@@ -55,8 +55,10 @@ public record AdminCreateHospitalDto(
     [EmailAddress, StringLength(200)] string? Email = null,
     [Range(0, 100000)] int BedsCount = 0,
     [Range(1800, 2100)] int? FoundedYear = null,
-    [Range(-90.0, 90.0)] double Latitude = 0,
-    [Range(-180.0, 180.0)] double Longitude = 0
+    [Range(-90.0, 90.0)] double? Latitude = null,
+    [Range(-180.0, 180.0)] double? Longitude = null,
+    bool? IsActive = null,
+    [StringLength(20)] string? Status = null
 );
 
 public record AdminUpdateHospitalDto(
@@ -67,8 +69,10 @@ public record AdminUpdateHospitalDto(
     [EmailAddress, StringLength(200)] string? Email = null,
     [Range(0, 100000)] int BedsCount = 0,
     [Range(1800, 2100)] int? FoundedYear = null,
-    [Range(-90.0, 90.0)] double Latitude = 0,
-    [Range(-180.0, 180.0)] double Longitude = 0
+    [Range(-90.0, 90.0)] double? Latitude = null,
+    [Range(-180.0, 180.0)] double? Longitude = null,
+    bool? IsActive = null,
+    [StringLength(20)] string? Status = null
 );
 
 public record AdminPagedResultDto<T>(

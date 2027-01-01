@@ -19,7 +19,8 @@ namespace LifeLink.BLL.Services;
 /// </summary>
 public class AdminPortalService(
     IUnitOfWork unitOfWork,
-    IHubContext<NotificationHub> notificationHub) : IAdminPortalService
+    IHubContext<NotificationHub> notificationHub,
+    IGeocodingService geocodingService) : IAdminPortalService
 {
     private IGenericRepository<Hospital> HospitalRepo => unitOfWork.Repository<Hospital>();
     private IGenericRepository<DonationRequest> RequestRepo => unitOfWork.Repository<DonationRequest>();
@@ -109,18 +110,30 @@ public class AdminPortalService(
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        var address = dto.Address.Trim();
+        var city = dto.City?.Trim() ?? string.Empty;
+
+        double? resolvedLat = dto.Latitude;
+        double? resolvedLon = dto.Longitude;
+        if (!resolvedLat.HasValue || !resolvedLon.HasValue)
+        {
+            var (geoLat, geoLon) = await geocodingService.GeocodeAsync(address, city, ct);
+            resolvedLat ??= geoLat;
+            resolvedLon ??= geoLon;
+        }
+
         var hospital = new Hospital
         {
             Name = dto.Name.Trim(),
-            City = dto.City?.Trim() ?? string.Empty,
-            Address = dto.Address.Trim(),
+            City = city,
+            Address = address,
             PhoneNumber = dto.PhoneNumber.Trim(),
             Email = dto.Email?.Trim() ?? string.Empty,
-            Status = "Approved",
+            Status = ResolveHospitalStatus(dto.Status, dto.IsActive, "Approved"),
             BedsCount = dto.BedsCount,
             FoundedYear = dto.FoundedYear,
-            Latitude = dto.Latitude,
-            Longitude = dto.Longitude
+            Latitude = resolvedLat ?? 0,
+            Longitude = resolvedLon ?? 0
         };
 
         await HospitalRepo.AddAsync(hospital, ct);
@@ -136,21 +149,59 @@ public class AdminPortalService(
         var hospital = await HospitalRepo.GetByIdAsync(id, ct)
             ?? throw new NotFoundException($"Hospital with ID {id} was not found.");
 
+        var newAddress = dto.Address.Trim();
+        var newCity = dto.City?.Trim() ?? string.Empty;
+        var addressOrCityChanged =
+            !string.Equals(hospital.Address, newAddress, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(hospital.City, newCity, StringComparison.OrdinalIgnoreCase);
+
+        double? resolvedLat = dto.Latitude;
+        double? resolvedLon = dto.Longitude;
+        if ((!resolvedLat.HasValue || !resolvedLon.HasValue) &&
+            (addressOrCityChanged || (hospital.Latitude == 0 && hospital.Longitude == 0)))
+        {
+            var (geoLat, geoLon) = await geocodingService.GeocodeAsync(newAddress, newCity, ct);
+            resolvedLat ??= geoLat;
+            resolvedLon ??= geoLon;
+        }
+
         hospital.Name = dto.Name.Trim();
-        hospital.City = dto.City?.Trim() ?? string.Empty;
-        hospital.Address = dto.Address.Trim();
+        hospital.City = newCity;
+        hospital.Address = newAddress;
         hospital.PhoneNumber = dto.PhoneNumber.Trim();
         hospital.Email = dto.Email?.Trim() ?? string.Empty;
+        hospital.Status = ResolveHospitalStatus(dto.Status, dto.IsActive, hospital.Status);
         hospital.BedsCount = dto.BedsCount;
         hospital.FoundedYear = dto.FoundedYear;
-        hospital.Latitude = dto.Latitude;
-        hospital.Longitude = dto.Longitude;
+        if (resolvedLat.HasValue) hospital.Latitude = resolvedLat.Value;
+        if (resolvedLon.HasValue) hospital.Longitude = resolvedLon.Value;
         hospital.UpdatedAt = DateTime.UtcNow;
 
         HospitalRepo.Update(hospital);
         await unitOfWork.CompleteAsync(ct);
 
         return await BuildHospitalDetailDtoAsync(hospital, ct);
+    }
+
+    private static string ResolveHospitalStatus(string? status, bool? isActive, string fallbackStatus)
+    {
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            return status.Trim().ToLowerInvariant() switch
+            {
+                "active" or "approved" => "Approved",
+                "inactive" or "disabled" => "Disabled",
+                "pending" => "Pending",
+                _ => throw new BadRequestException($"Invalid hospital status '{status}'. Accepted values: Active, Inactive, Approved, Pending, Disabled.")
+            };
+        }
+
+        if (isActive.HasValue)
+        {
+            return isActive.Value ? "Approved" : "Disabled";
+        }
+
+        return fallbackStatus;
     }
 
     public async Task<AdminHospitalDetailDto> ApproveHospitalAsync(int id, CancellationToken ct = default)

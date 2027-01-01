@@ -292,6 +292,7 @@ builder.Services.AddScoped<IBackgroundJobService, BackgroundJobService>();
 builder.Services.AddScoped<IEligibilityService, EligibilityService>();
 builder.Services.AddScoped<IAiAgentService, AiAgentService>();
 builder.Services.AddHttpClient<IChatCompletionService, OpenAiChatCompletionService>();
+builder.Services.AddHttpClient<IGeocodingService, NominatimGeocodingService>();
 builder.Services.AddScoped<IAiChatService, AiChatService>();
 
 // ───── AI Chat Settings ─────
