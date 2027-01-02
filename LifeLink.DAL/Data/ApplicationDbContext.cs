@@ -150,6 +150,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Hospital>(entity =>
         {
+            entity.Property(h => h.Id)
+                  .ValueGeneratedNever();
+
             entity.Property(h => h.City)
                   .HasMaxLength(100)
                   .HasDefaultValue(string.Empty);

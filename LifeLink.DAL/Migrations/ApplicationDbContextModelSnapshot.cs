@@ -643,10 +643,7 @@ namespace LifeLink.DAL.Migrations
             modelBuilder.Entity("LifeLink.Core.Entities.Hospital", b =>
                 {
                     b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
                     b.Property<string>("Address")
                         .IsRequired()

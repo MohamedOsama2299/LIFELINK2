@@ -122,8 +122,11 @@ public class AdminPortalService(
             resolvedLon ??= geoLon;
         }
 
+        var hospitalId = await GenerateUniqueHospitalIdAsync(ct);
+
         var hospital = new Hospital
         {
+            Id = hospitalId,
             Name = dto.Name.Trim(),
             City = city,
             Address = address,
@@ -140,6 +143,24 @@ public class AdminPortalService(
         await unitOfWork.CompleteAsync(ct);
 
         return await BuildHospitalDetailDtoAsync(hospital, ct);
+    }
+
+    private async Task<int> GenerateUniqueHospitalIdAsync(CancellationToken ct)
+    {
+        const int maxAttempts = 20;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var candidateId = Random.Shared.Next(100000, 1000000);
+            var exists = await HospitalRepo.Query()
+                .IgnoreQueryFilters()
+                .AnyAsync(h => h.Id == candidateId, ct);
+            if (!exists)
+            {
+                return candidateId;
+            }
+        }
+
+        throw new InvalidOperationException("Unable to generate a unique 6-digit hospital ID after multiple attempts.");
     }
 
     public async Task<AdminHospitalDetailDto> UpdateHospitalAsync(int id, AdminUpdateHospitalDto dto, CancellationToken ct = default)

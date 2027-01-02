@@ -5,6 +5,7 @@ using LifeLink.Core.Entities;
 using LifeLink.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 namespace LifeLink.API.Controllers;
 [ApiController]
 [Route("api/[controller]")]
@@ -63,8 +64,11 @@ public class HospitalsController(
             status = dto.IsActive.Value ? "Approved" : "Disabled";
         }
 
+        var hospitalId = await GenerateUniqueHospitalIdAsync(ct);
+
         var hospital = new Hospital
         {
+            Id = hospitalId,
             Name = dto.Name?.Trim() ?? string.Empty,
             City = city,
             Address = address,
@@ -80,6 +84,24 @@ public class HospitalsController(
 
         var response = MapToResponseDto(hospital);
         return CreatedAtAction(nameof(GetById), new { id = hospital.Id }, response);
+    }
+
+    private async Task<int> GenerateUniqueHospitalIdAsync(CancellationToken ct)
+    {
+        const int maxAttempts = 20;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var candidateId = Random.Shared.Next(100000, 1000000);
+            var exists = await HospitalRepo.Query()
+                .IgnoreQueryFilters()
+                .AnyAsync(h => h.Id == candidateId, ct);
+            if (!exists)
+            {
+                return candidateId;
+            }
+        }
+
+        throw new InvalidOperationException("Unable to generate a unique 6-digit hospital ID after multiple attempts.");
     }
 
     /// <summary>

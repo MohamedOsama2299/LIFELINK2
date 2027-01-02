@@ -1,4 +1,4 @@
-    using System.Data;
+using System.Data;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -282,7 +282,6 @@ public class AuthService(
         user.TokenVersion++;
         user.UpdatedAt = DateTime.UtcNow;
         memoryCache.Remove($"jwt-valid:{user.Id}:{previousTokenVersion}");
-
         var activeTokens = await RefreshTokenRepo.FindAsync(
             rt => rt.UserId == user.Id && rt.RevokedAt == null,
             ct);
